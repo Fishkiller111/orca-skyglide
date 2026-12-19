@@ -1,0 +1,23 @@
+# Rust
+/target/
+**/target/
+Cargo.lock.bak
+
+# Node / TypeScript / Orca plugin
+node_modules/
+.orca/
+dist/
+*.tsbuildinfo
+
+# macOS / Swift / IDE
+.DS_Store
+overlay/build/
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Runtime / local cache / logs
+*.log
+.env
+.env.local

@@ -1,0 +1,168 @@
+name: Release macOS Apple Silicon
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without leading v (e.g. 0.9.0-beta.1)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  ci-rust:
+    name: Verify Rust Daemon
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: daemon
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: daemon -> target
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  ci-plugin:
+    name: Verify Plugin & Bootstrap
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node scripts/ci-check-plugin.mjs
+
+  release:
+    name: Build, Sign & Publish macOS arm64 Bundle
+    needs: [ci-rust, ci-plugin]
+    runs-on: macos-15
+    env:
+      KEYCHAIN_PATH: ${{ runner.temp }}/skyglide-signing.keychain-db
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: daemon -> target
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Resolve release version
+        id: ver
+        run: |
+          if [[ -n "${{ inputs.version }}" ]]; then
+            RAW="${{ inputs.version }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            RAW="${GITHUB_REF#refs/tags/v}"
+          else
+            RAW="$(sed -n 's/^version = "\([^"]*\)"/\1/p' daemon/Cargo.toml | head -n 1)"
+          fi
+          VERSION="${RAW#v}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Release version: ${VERSION} (tag: v${VERSION})"
+
+      - name: Import Apple Developer ID certificate (optional)
+        id: cert
+        if: ${{ secrets.APPLE_DEVELOPER_ID_P12 != '' }}
+        env:
+          P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_P12 }}
+          P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.APPLE_KEYCHAIN_PASSWORD }}
+        run: |
+          CERT_PATH="${RUNNER_TEMP}/developer_id.p12"
+          echo "$P12_BASE64" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH"
+          rm -f "$CERT_PATH"
+          SIGN_ID="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1)"
+          if [[ -z "$SIGN_ID" ]]; then
+            echo "ERROR: Developer ID Application identity not found in imported P12" >&2
+            exit 1
+          fi
+          echo "identity=${SIGN_ID}" >> "$GITHUB_OUTPUT"
+          echo "Imported signing identity: ${SIGN_ID}"
+
+      - name: Package signed macOS arm64 bundle
+        env:
+          APPLE_DEVELOPER_ID: ${{ steps.cert.outputs.identity }}
+        run: |
+          bash scripts/package-release.sh "${{ steps.ver.outputs.version }}"
+          (cd dist && shasum -a 256 -c SHA256SUMS.txt)
+
+      - name: Notarize macOS bundle with notarytool (optional)
+        if: ${{ steps.cert.outputs.identity != '' && secrets.APPLE_NOTARY_APPLE_ID != '' && secrets.APPLE_NOTARY_TEAM_ID != '' && secrets.APPLE_NOTARY_PASSWORD != '' }}
+        env:
+          APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
+          TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
+          NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+        run: |
+          VERSION="${{ steps.ver.outputs.version }}"
+          ARCHIVE="dist/skyglide-macos-arm64-v${VERSION}.tar.gz"
+          STAGE_DIR="$(mktemp -d "${RUNNER_TEMP}/notary-XXXXXX")"
+          tar -xzf "$ARCHIVE" -C "$STAGE_DIR"
+          ZIP_PATH="${RUNNER_TEMP}/skyglide-notary.zip"
+          ditto -c -k --keepParent "$STAGE_DIR/SkyGlide Overlay.app" "$ZIP_PATH"
+          xcrun notarytool submit "$ZIP_PATH" \
+            --apple-id "$APPLE_ID" \
+            --team-id "$TEAM_ID" \
+            --password "$NOTARY_PASSWORD" \
+            --wait
+          xcrun stapler staple "$STAGE_DIR/SkyGlide Overlay.app"
+          xcrun stapler validate "$STAGE_DIR/SkyGlide Overlay.app"
+          COPYFILE_DISABLE=1 tar -czf "$ARCHIVE" -C "$STAGE_DIR" "skyglide-daemon" "SkyGlide Overlay.app"
+          (cd dist && shasum -a 256 "skyglide-macos-arm64-v${VERSION}.tar.gz" > SHA256SUMS.txt && shasum -a 256 -c SHA256SUMS.txt)
+          NEW_SHA="$(awk '{print $1}' dist/SHA256SUMS.txt)"
+          NEW_SIZE="$(stat -f%z "$ARCHIVE")"
+          node -e "
+            const fs = require('fs');
+            const m = JSON.parse(fs.readFileSync('dist/release-manifest.json', 'utf8'));
+            m.sha256 = process.argv[1];
+            m.sizeBytes = Number(process.argv[2]);
+            m.notarized = true;
+            fs.writeFileSync('dist/release-manifest.json', JSON.stringify(m, null, 2) + '\n');
+          " "$NEW_SHA" "$NEW_SIZE"
+          rm -rf "$STAGE_DIR" "$ZIP_PATH"
+
+      - name: Cleanup temporary signing keychain
+        if: always()
+        run: |
+          if [[ -f "$KEYCHAIN_PATH" ]]; then
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          fi
+
+      - name: Publish GitHub Release
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Orca SkyGlide ${{ steps.ver.outputs.tag }}
+          prerelease: ${{ contains(steps.ver.outputs.tag, '-') }}
+          generate_release_notes: true
+          files: |
+            dist/skyglide-macos-arm64-v${{ steps.ver.outputs.version }}.tar.gz
+            dist/SHA256SUMS.txt
+            dist/release-manifest.json

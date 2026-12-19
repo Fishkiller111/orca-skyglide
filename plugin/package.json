@@ -1,0 +1,12 @@
+{
+  "name": "orca-skyglide-plugin",
+  "version": "0.9.0-beta.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "types": "orca plugin types . --json",
+    "validate": "orca plugin validate . --json",
+    "check": "orca plugin check . --json",
+    "test": "orca plugin test . --json"
+  }
+}

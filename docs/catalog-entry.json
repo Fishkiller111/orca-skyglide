@@ -1,0 +1,38 @@
+{
+  "$comment": "Template Orca Plugin Directory catalog entry for orca-skyglide v0.9.0-beta.1. Replace `releases.0.9.0-beta.1.ref` and `releases.0.9.0-beta.1.sha256` with the exact output of `orca plugin release-entry plugin --json` run on the published release commit.",
+  "catalogVersion": 1,
+  "plugins": [
+    {
+      "id": "skyglide",
+      "name": "SkyGlide",
+      "description": "Native macOS Computer Use powered by a clean-room Rust AXObserver daemon, dual-track background multi-lane CUA, Skydive Aurora Liquid Glass window glow & optical pointer, full-duplex Live Voice Floating Island (OpenAI GPT-Live/Realtime, Gemini Live, Qwen-Omni & local Whisper/Qwen3-ASR), and universal /skyglide MCP/CLI integration.",
+      "author": {
+        "name": "Fishkiller111",
+        "url": "https://github.com/Fishkiller111"
+      },
+      "license": "MIT",
+      "homepage": "https://github.com/Fishkiller111/orca-skyglide",
+      "repository": "https://github.com/Fishkiller111/orca-skyglide",
+      "topics": [
+        "orca-plugin",
+        "macos",
+        "computer-use",
+        "accessibility",
+        "mcp",
+        "rust",
+        "swift"
+      ],
+      "source": {
+        "type": "git",
+        "url": "https://github.com/Fishkiller111/orca-skyglide.git",
+        "path": "plugin"
+      },
+      "releases": {
+        "0.9.0-beta.1": {
+          "ref": "v0.9.0-beta.1",
+          "sha256": "<run `orca plugin release-entry plugin --json` on tagged commit>"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,135 @@
+{
+  "timestamp": "2026-12-17T11:25:45.775Z",
+  "daemonVersion": "0.3.0",
+  "iterations": 5,
+  "host": {
+    "platform": "darwin",
+    "release": "27.0.0",
+    "arch": "arm64",
+    "cpuModel": "Apple M4"
+  },
+  "permissions": {
+    "accessibilityTrusted": true,
+    "platform": "macos",
+    "screenRecordingGranted": true
+  },
+  "benchmarks": {
+    "daemonRpcAndAx": {
+      "initialize": {
+        "count": 5,
+        "minMs": 0.3,
+        "p50Ms": 0.49,
+        "p95Ms": 2.06,
+        "avgMs": 0.82
+      },
+      "status": {
+        "count": 5,
+        "minMs": 4.8,
+        "p50Ms": 5.22,
+        "p95Ms": 10.41,
+        "avgMs": 6.11
+      },
+      "apps": {
+        "count": 5,
+        "minMs": 0.93,
+        "p50Ms": 1.12,
+        "p95Ms": 19.69,
+        "avgMs": 7.92
+      },
+      "appCount": 8,
+      "targets": [
+        {
+          "app": "Orca",
+          "windowId": 75676,
+          "windowTitle": "Orca",
+          "nodeCount": 254,
+          "interactiveCount": 89,
+          "latency": {
+            "count": 5,
+            "minMs": 77.22,
+            "p50Ms": 83.78,
+            "p95Ms": 91.82,
+            "avgMs": 83.31
+          },
+          "axObserveP50Ms": 82
+        },
+        {
+          "app": "Google Chrome",
+          "windowId": 47717,
+          "windowTitle": "哔哩哔哩 (゜-゜)つロ 干杯~-bilibili",
+          "nodeCount": 459,
+          "interactiveCount": 144,
+          "latency": {
+            "count": 5,
+            "minMs": 174.2,
+            "p50Ms": 182.59,
+            "p95Ms": 188.04,
+            "avgMs": 181.99
+          },
+          "axObserveP50Ms": 181
+        }
+      ]
+    },
+    "l0BatchVsMultiStep": {
+      "targetApp": "Orca",
+      "stepCount": 5,
+      "batchApply": {
+        "count": 5,
+        "minMs": 46.02,
+        "p50Ms": 49.32,
+        "p95Ms": 50.79,
+        "avgMs": 49.18
+      },
+      "multiStepSequential": {
+        "count": 5,
+        "minMs": 236.92,
+        "p50Ms": 243.88,
+        "p95Ms": 250.73,
+        "avgMs": 243.97
+      },
+      "toolCallReduction": 5,
+      "speedupRatio": 4.94
+    },
+    "l1PipelinedStreaming": {
+      "lineSpacingMs": 120,
+      "streamDurationMs": 246.1,
+      "observeMs": 47,
+      "firstTokenMs": 4,
+      "firstInputMs": 52,
+      "totalMs": 297,
+      "savedBeforeStreamEndMs": 241.1,
+      "nonStreamingEquivalentMs": 293.1,
+      "pipelinedBeforeStreamEnd": true
+    },
+    "l2SomAndTileDiff": {
+      "status": "ok",
+      "targetApp": "Orca",
+      "width": 1920,
+      "height": 958,
+      "somMarksCount": 64,
+      "gridDrawn": true,
+      "frame1TotalMs": 273.75,
+      "frame1AnnotateMs": 7,
+      "frame1Changed": true,
+      "frame2TotalMs": 262.01,
+      "frame2AnnotateMs": 6,
+      "frame2Changed": true,
+      "frame2ChangedRatio": 0.0469
+    },
+    "crossWindowWorkflow": {
+      "windowA": "Orca",
+      "windowB": "Google Chrome",
+      "stepCount": 2,
+      "status": "ok",
+      "extractedVarCount": 2,
+      "assertionsPassed": true,
+      "workflowLatency": {
+        "count": 4,
+        "minMs": 274.15,
+        "p50Ms": 280.03,
+        "p95Ms": 293.83,
+        "avgMs": 284.74
+      }
+    }
+  }
+}

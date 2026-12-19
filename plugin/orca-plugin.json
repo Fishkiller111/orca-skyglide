@@ -1,0 +1,235 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "skyglide",
+  "name": "SkyGlide",
+  "version": "0.9.0-beta.1",
+  "description": "Native macOS Computer Use powered by a clean-room Rust AXObserver daemon, dual-track background multi-lane CUA, Skydive Aurora Liquid Glass window glow & optical pointer, full-duplex Live Voice Floating Island (OpenAI GPT-Live/Realtime, Gemini Live, Qwen-Omni & local Whisper/Qwen3-ASR), and universal /skyglide MCP/CLI integration.",
+  "author": {
+    "name": "Fishkiller111",
+    "url": "https://github.com/Fishkiller111"
+  },
+  "repository": "https://github.com/Fishkiller111/orca-skyglide",
+  "homepage": "https://github.com/Fishkiller111/orca-skyglide",
+  "license": "MIT",
+  "icon": "icon.png",
+  "cover": {
+    "path": "assets/cover.png",
+    "alt": "Orca SkyGlide v0.9 Beta — Native macOS Computer-Use, Full-Duplex Live Voice, and Dual-Track Background Multi-Lane CUA"
+  },
+  "screenshots": [
+    {
+      "path": "assets/screenshot-overview.png",
+      "alt": "Active Skydive Mode: aurora window glow border, optical Liquid Glass pointer comet trail, click ripples, and Live Voice Floating Island"
+    },
+    {
+      "path": "assets/screenshot-benchmarks.png",
+      "alt": "Apple M4 verified SkyGlide v0.9 Beta benchmarks: 55ms AX observe, 35ms diff, 1.89x 2-lane parallel speedup, 4.51x batch apply, 57ms Metal Whisper"
+    }
+  ],
+  "engines": {
+    "orca": ">=1.4.276"
+  },
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "secrets:own" },
+    { "kind": "settings:own" },
+    { "kind": "notifications:show" }
+  ],
+  "contributes": {
+    "mcpServers": [
+      {
+        "name": "skyglide",
+        "url": "http://127.0.0.1:17420/mcp"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "skyglide-status",
+        "text": "SkyGlide",
+        "icon": "zap",
+        "tone": "neutral",
+        "tooltip": "SkyGlide macOS Computer-Use Engine",
+        "command": "skyglide.status"
+      }
+    ],
+    "commands": [
+      {
+        "id": "skyglide.stop",
+        "title": "SkyGlide: Emergency Stop"
+      },
+      {
+        "id": "skyglide.restart",
+        "title": "SkyGlide: Restart Engine"
+      },
+      {
+        "id": "skyglide.status",
+        "title": "SkyGlide: Engine Status"
+      },
+      {
+        "id": "skyglide.toggleMode",
+        "title": "SkyGlide: Cycle Execution Mode"
+      },
+      {
+        "id": "skyglide.toggleOverlay",
+        "title": "SkyGlide: Toggle Virtual Pointer Overlay"
+      },
+      {
+        "id": "skyglide.openVoice",
+        "title": "SkyGlide: Open Voice Command Panel"
+      }
+    ],
+    "settings": [
+      {
+        "key": "port",
+        "title": "Daemon Port",
+        "description": "Loopback TCP port for the SkyGlide MCP and control server.",
+        "type": "integer",
+        "default": 17420,
+        "minimum": 1024,
+        "maximum": 65535
+      },
+      {
+        "key": "defaultMode",
+        "title": "Default Execution Mode",
+        "description": "Safety mode used when an MCP caller omits `mode`.",
+        "type": "string",
+        "default": "preview",
+        "enum": ["preview", "background", "drive"],
+        "enumLabels": [
+          "Preview (Safe Dry-Run)",
+          "Background (AX Only)",
+          "Drive (Full Input)"
+        ]
+      },
+      {
+        "key": "plannerProvider",
+        "title": "Planner Provider",
+        "description": "Account or API backend used for streaming DSL planning. Auto uses your signed-in Orca CLI account with zero manual API key.",
+        "type": "string",
+        "default": "auto",
+        "enum": [
+          "auto",
+          "antigravity-cli",
+          "claude-cli",
+          "codex-cli",
+          "gemini-cli",
+          "openai-compatible"
+        ],
+        "enumLabels": [
+          "Auto (Orca Logged-in Account)",
+          "Antigravity CLI (agy)",
+          "Claude CLI (claude)",
+          "Codex CLI (codex)",
+          "Gemini CLI (gemini)",
+          "OpenAI-Compatible API (BYOK)"
+        ]
+      },
+      {
+        "key": "plannerModel",
+        "title": "Planner Model",
+        "description": "Optional model override. Leave empty to auto-select the fastest model for the active provider.",
+        "type": "string",
+        "default": "",
+        "placeholder": "Auto (e.g. gemini-4-hydrogen-low)"
+      },
+      {
+        "key": "plannerBaseUrl",
+        "title": "Planner Base URL (BYOK)",
+        "description": "OpenAI-compatible API base URL used in OpenAI-Compatible BYOK mode or multimodal vision fallback.",
+        "type": "string",
+        "default": "https://api.openai.com/v1",
+        "placeholder": "https://api.openai.com/v1"
+      },
+      {
+        "key": "daemonPath",
+        "title": "Custom Daemon Binary Path",
+        "description": "Optional absolute path to `skyglide-daemon`. Leave empty for auto-discovery.",
+        "type": "string",
+        "default": "",
+        "placeholder": "~/Library/Caches/orca-skyglide/bin/skyglide-daemon"
+      },
+      {
+        "key": "autoDownloadBinaries",
+        "title": "Auto-Download Prebuilt Binaries",
+        "description": "Automatically download and SHA-256 verify prebuilt macOS Apple Silicon binaries from GitHub Releases on first enable when not installed locally.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "enableVisionFallback",
+        "title": "Automatic Vision Fallback",
+        "description": "Attach window screenshots automatically when the Accessibility tree is sparse or stalled.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "enableSomGrid",
+        "title": "Set-of-Mark Visual Grid (SoM)",
+        "description": "Annotate vision screenshots with pure-Rust numbered target boxes and a 10x10 normalized coordinate grid on sparse canvas surfaces.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "interactiveApproval",
+        "title": "Interactive Risk Approval HUD",
+        "description": "Prompt for inline Allow Once / Deny confirmation on risky actions when the overlay or panel is connected.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "yieldOnMouseMove",
+        "title": "Yield on Physical Mouse Move",
+        "description": "Immediately abort active automation if the user physically moves the mouse.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "overlayEnabled",
+        "title": "Virtual Pointer Overlay",
+        "description": "Show the native macOS virtual pointer, target highlight, click ripples, and floating Stop HUD.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "voiceEngine",
+        "title": "Voice Recognition Engine",
+        "description": "Speech recognition backend used by the SkyGlide Voice Command panel.",
+        "type": "string",
+        "default": "apple",
+        "enum": ["apple", "openai-compatible"],
+        "enumLabels": [
+          "Apple On-Device (SpeechAnalyzer)",
+          "OpenAI-Compatible ASR (Qwen3-ASR / Whisper)"
+        ]
+      },
+      {
+        "key": "speechBaseUrl",
+        "title": "Speech ASR Base URL",
+        "description": "OpenAI-compatible /v1 audio transcription base URL for Qwen3-ASR 0.6B or Whisper servers.",
+        "type": "string",
+        "default": "http://127.0.0.1:8000/v1",
+        "placeholder": "http://127.0.0.1:8000/v1"
+      },
+      {
+        "key": "speechModel",
+        "title": "Speech ASR Model",
+        "description": "Model name sent to /audio/transcriptions when using OpenAI-Compatible ASR.",
+        "type": "string",
+        "default": "Qwen3-ASR-0.6B",
+        "placeholder": "Qwen3-ASR-0.6B"
+      }
+    ],
+    "panels": [
+      {
+        "id": "skyglide",
+        "title": "SkyGlide",
+        "icon": "zap",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ]
+  }
+}
