@@ -47,8 +47,6 @@ jobs:
     name: Build, Sign & Publish macOS arm64 Bundle
     needs: [ci-rust, ci-plugin]
     runs-on: macos-15
-    env:
-      KEYCHAIN_PATH: ${{ runner.temp }}/skyglide-signing.keychain-db
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -92,6 +90,7 @@ jobs:
             echo "No Apple Developer ID secret configured; using ad-hoc signing."
             exit 0
           fi
+          KEYCHAIN_PATH="${RUNNER_TEMP}/skyglide-signing.keychain-db"
           CERT_PATH="${RUNNER_TEMP}/developer_id.p12"
           echo "$P12_BASE64" | base64 --decode > "$CERT_PATH"
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
@@ -157,6 +156,7 @@ jobs:
       - name: Cleanup temporary signing keychain
         if: always()
         run: |
+          KEYCHAIN_PATH="${RUNNER_TEMP}/skyglide-signing.keychain-db"
           if [[ -f "$KEYCHAIN_PATH" ]]; then
             security delete-keychain "$KEYCHAIN_PATH" || true
           fi
