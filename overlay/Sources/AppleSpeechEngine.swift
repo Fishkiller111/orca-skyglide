@@ -1,6 +1,7 @@
+import Foundation
+#if HAS_MACOS26_SPEECH_ANALYZER
 import AVFoundation
 import CoreMedia
-import Foundation
 import Speech
 
 /// Non-MainActor audio tap bridge for feeding converted PCM buffers into SpeechAnalyzer's AsyncStream
@@ -121,14 +122,17 @@ private final class SpeechAudioTapBridge: @unchecked Sendable {
         cont?.finish()
     }
 }
+#endif
 
 @MainActor
 final class AppleSpeechEngine {
     private var isRecording = false
     private var accumulatedFinal = ""
     private var latestPartial = ""
+    #if HAS_MACOS26_SPEECH_ANALYZER
     private var resultsTask: Task<Void, Never>?
     private var stopCallback: (@MainActor () async -> Void)?
+    #endif
 
     var active: Bool { isRecording }
 
@@ -143,6 +147,7 @@ final class AppleSpeechEngine {
         accumulatedFinal = ""
         latestPartial = ""
 
+        #if HAS_MACOS26_SPEECH_ANALYZER
         if #available(macOS 26.0, *) {
             isRecording = true
             Task { @MainActor [weak self] in
@@ -158,6 +163,9 @@ final class AppleSpeechEngine {
         } else {
             onError("Apple SpeechAnalyzer requires macOS 26+. Switch to Qwen3-ASR / OpenAI-Compatible engine.")
         }
+        #else
+        onError("Apple SpeechAnalyzer requires building with the macOS 26+ SDK. Use Qwen3-ASR / Metal Whisper or Cloud Realtime.")
+        #endif
     }
 
     func resetTranscriptBuffer() {
@@ -170,12 +178,14 @@ final class AppleSpeechEngine {
             return combinedTranscript()
         }
         isRecording = false
+        #if HAS_MACOS26_SPEECH_ANALYZER
         if let stopFn = stopCallback {
             stopCallback = nil
             await stopFn()
         }
         resultsTask?.cancel()
         resultsTask = nil
+        #endif
         return combinedTranscript()
     }
 
@@ -187,6 +197,7 @@ final class AppleSpeechEngine {
         return joined
     }
 
+    #if HAS_MACOS26_SPEECH_ANALYZER
     @available(macOS 26.0, *)
     private func startModernSpeechAnalyzer(
         localeIdentifier: String?,
@@ -306,4 +317,5 @@ final class AppleSpeechEngine {
             }
         }
     }
+    #endif
 }

@@ -83,12 +83,15 @@ jobs:
 
       - name: Import Apple Developer ID certificate (optional)
         id: cert
-        if: ${{ secrets.APPLE_DEVELOPER_ID_P12 != '' }}
         env:
           P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_P12 }}
           P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_PASSWORD }}
           KEYCHAIN_PASSWORD: ${{ secrets.APPLE_KEYCHAIN_PASSWORD }}
         run: |
+          if [[ -z "$P12_BASE64" ]]; then
+            echo "No Apple Developer ID secret configured; using ad-hoc signing."
+            exit 0
+          fi
           CERT_PATH="${RUNNER_TEMP}/developer_id.p12"
           echo "$P12_BASE64" | base64 --decode > "$CERT_PATH"
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
@@ -114,12 +117,16 @@ jobs:
           (cd dist && shasum -a 256 -c SHA256SUMS.txt)
 
       - name: Notarize macOS bundle with notarytool (optional)
-        if: ${{ steps.cert.outputs.identity != '' && secrets.APPLE_NOTARY_APPLE_ID != '' && secrets.APPLE_NOTARY_TEAM_ID != '' && secrets.APPLE_NOTARY_PASSWORD != '' }}
+        if: ${{ steps.cert.outputs.identity != '' }}
         env:
           APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
           TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
           NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
         run: |
+          if [[ -z "$APPLE_ID" || -z "$TEAM_ID" || -z "$NOTARY_PASSWORD" ]]; then
+            echo "Skipping notarization (notary secrets not configured)."
+            exit 0
+          fi
           VERSION="${{ steps.ver.outputs.version }}"
           ARCHIVE="dist/skyglide-macos-arm64-v${VERSION}.tar.gz"
           STAGE_DIR="$(mktemp -d "${RUNNER_TEMP}/notary-XXXXXX")"

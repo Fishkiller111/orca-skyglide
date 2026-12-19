@@ -22,11 +22,22 @@ mkdir -p "$BUILD_APP/Contents/Resources"
 
 cp "$SCRIPT_DIR/Info.plist" "$BUILD_APP/Contents/Info.plist"
 
+SDK_VER="$(xcrun --show-sdk-version 2>/dev/null || echo "0")"
+SDK_MAJOR="${SDK_VER%%.*}"
+EXTRA_SWIFT_FLAGS=()
+if [[ "${SKYGLIDE_FORCE_NO_MACOS26_SPEECH:-0}" != "1" ]] && [[ "$SDK_MAJOR" =~ ^[0-9]+$ ]] && (( SDK_MAJOR >= 26 )); then
+  EXTRA_SWIFT_FLAGS+=(-DHAS_MACOS26_SPEECH_ANALYZER)
+  echo "[overlay] macOS SDK $SDK_VER detected: enabling SpeechAnalyzer support."
+else
+  echo "[overlay] macOS SDK $SDK_VER (force_no_speech=${SKYGLIDE_FORCE_NO_MACOS26_SPEECH:-0}): SpeechAnalyzer disabled (fallback mode)."
+fi
+
 echo "[overlay] Compiling SkyGlideOverlay ($TARGET)..."
 /usr/bin/swiftc \
   -O \
   -target "$TARGET" \
   -swift-version 6 \
+  "${EXTRA_SWIFT_FLAGS[@]+"${EXTRA_SWIFT_FLAGS[@]}"}" \
   -framework AppKit \
   -framework Foundation \
   -framework QuartzCore \
