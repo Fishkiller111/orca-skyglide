@@ -3672,7 +3672,17 @@ pub fn classify_live_delegation_intent(prompt: &str) -> LiveDelegationIntent {
         || trimmed.contains("屏幕现在")
         || trimmed.contains("现在显示什么")
         || trimmed.contains("读一下屏幕")
-        || trimmed.contains("当前窗口是什么");
+        || trimmed.contains("当前窗口是什么")
+        || trimmed.contains("看见我的")
+        || trimmed.contains("看到我的")
+        || trimmed.contains("能看见屏幕")
+        || trimmed.contains("能看到屏幕")
+        || trimmed.contains("看见电脑屏幕")
+        || trimmed.contains("看到电脑屏幕")
+        || trimmed.contains("看得到屏幕")
+        || trimmed.contains("看得到我")
+        || trimmed.contains("看见屏幕")
+        || trimmed.contains("看到屏幕");
 
     if wants_observe {
         return LiveDelegationIntent::ObserveScreen;

@@ -580,6 +580,13 @@ func testInterruptClearsEchoGateImmediatelyAndDeviceClassifier() {
     )
     assertTrue(!btSpeaker.isHeadset && btSpeaker.recommendedEchoGuard, "Bluetooth speaker must keep echoGuard=true")
 
+    let jblBt = AudioOutputDeviceInfo.classify(
+        name: "JBL Flip 6",
+        transportType: AudioOutputDeviceInfo.transportBluetooth,
+        dataSource: nil
+    )
+    assertTrue(!jblBt.isHeadset && jblBt.recommendedEchoGuard, "Ambiguous Bluetooth output must default to echoGuard=true")
+
     let usbDac = AudioOutputDeviceInfo.classify(
         name: "AB13X USB Audio",
         transportType: AudioOutputDeviceInfo.transportUSB,
@@ -671,39 +678,39 @@ func testNaturalDoubleTalkVoiceBargeInWithPreRollFlush() {
     let gainBeforeSpeech = gate.echoGain
     assertTrue(gainBeforeSpeech >= 0.45 && gainBeforeSpeech <= 0.53, "Expected adapted echoGain ~0.48 before speech, got \(gainBeforeSpeech)")
 
-    // 3. Human speaks over AI (micRms = 0.24, excess +0.12) for 4 frames = 128 ms
+    // 3. Human speaks over AI (micRms = 0.24, excess +0.12) for 6 frames = 192 ms
     var triggeredFrameIndex: Int? = nil
     var flushedData: Data? = nil
     var frame4PassedThrough = false
 
-    for idx in 1...4 {
+    for idx in 1...6 {
         let doubleTalk = makeSineSamples(count: fSize, sampleRate: 24_000, frequencyHz: 520.0, rmsTarget: 0.24, sampleOffset: sampleOffset)
         sampleOffset += fSize
         let res = gate.process(samples: doubleTalk, playbackRms: triggeredFrameIndex == nil ? 0.25 : 0.0, at: t)
         t += dt
 
-        if idx < 3 {
-            assertTrue(!res.didTriggerBargeIn, "Double-talk must wait for 3 consecutive frames (~96 ms), triggered early at frame \(idx)")
+        if idx < 5 {
+            assertTrue(!res.didTriggerBargeIn, "Double-talk must wait for 5 consecutive frames (~160 ms), triggered early at frame \(idx)")
             assertTrue(
                 abs(gate.echoGain - gainBeforeSpeech) < 0.005,
                 "Human voice spike MUST NOT inflate echoGain (before=\(gainBeforeSpeech), now=\(gate.echoGain))"
             )
-        } else if idx == 3 {
-            assertTrue(res.didTriggerBargeIn, "Expected double-talk barge-in to trigger on frame 3 (~96 ms)")
+        } else if idx == 5 {
+            assertTrue(res.didTriggerBargeIn, "Expected double-talk barge-in to trigger on frame 5 (~160 ms)")
             if case .bargeIn(let pcm16) = res.action {
                 triggeredFrameIndex = idx
                 flushedData = pcm16
             } else {
-                fail("Expected .bargeIn(flushedPcm16:) action on frame 3, got \(res.action)")
+                fail("Expected .bargeIn(flushedPcm16:) action on frame 5, got \(res.action)")
             }
             assertTrue(res.isGateOpen && !res.isEchoBlocked, "Gate must open and clear echo block immediately on barge-in")
             assertTrue(!gate.isPlayingAssistantAudio, "Barge-in must clear active playback tracking")
-        } else if idx == 4 {
+        } else if idx == 6 {
             frame4PassedThrough = res.isGateOpen && !res.isEchoBlocked && res.outputSamples.count == fSize && res.outputRms > 0.18
         }
     }
 
-    assertTrue(triggeredFrameIndex == 3, "Expected barge-in trigger at frame 3 (~96 ms), got \(String(describing: triggeredFrameIndex))")
+    assertTrue(triggeredFrameIndex == 5, "Expected barge-in trigger at frame 5 (~160 ms), got \(String(describing: triggeredFrameIndex))")
     guard let pcm16 = flushedData else {
         fail("Expected non-empty flushed PCM16 data on barge-in")
     }
@@ -754,8 +761,8 @@ func testClausePauseBargeInDuringActivePlayback() {
         assertTrue(!res.didTriggerBargeIn, "Active AI speech bleed must not trigger barge-in")
     }
 
-    // AI clause pause (playbackRms = 0.004 for 8 frames = 256 ms -> echoEnvelope decays smoothly down to ~0.004)
-    for idx in 0..<8 {
+    // AI clause pause (playbackRms = 0.004 for 14 frames = 448 ms -> echoEnvelope decays smoothly down to ~0.004)
+    for idx in 0..<14 {
         let quiet = makeSteadyNoiseSamples(count: fSize, rmsTarget: 0.003, seed: UInt64(2600 + idx))
         let res = gate.process(samples: quiet, playbackRms: 0.004, at: t)
         t += dt
@@ -764,19 +771,19 @@ func testClausePauseBargeInDuringActivePlayback() {
     assertTrue(gate.activePlaybackBuffers == 1, "Playback buffer must still be active during clause pause")
     assertTrue(gate.echoEnvelope <= 0.006, "Expected echoEnvelope to decay near 0.004 during clause pause, got \(gate.echoEnvelope)")
 
-    // 3. Human starts speaking quietly (micRms = 0.028) for 3 frames -> Path B triggers cleanly by frame 2 (~64 ms)!
+    // 3. Human starts speaking (micRms = 0.035) for 5 frames -> Path B triggers cleanly by frame 4 (~128 ms)!
     var triggered = false
     var flushedBytes = 0
     var postTriggerPassed = false
-    for idx in 1...3 {
-        let quietHuman = makeSineSamples(count: fSize, sampleRate: 24_000, frequencyHz: 380.0, rmsTarget: 0.028, sampleOffset: sampleOffset)
+    for idx in 1...5 {
+        let quietHuman = makeSineSamples(count: fSize, sampleRate: 24_000, frequencyHz: 380.0, rmsTarget: 0.035, sampleOffset: sampleOffset)
         sampleOffset += fSize
         let res = gate.process(samples: quietHuman, playbackRms: triggered ? 0.0 : 0.004, at: t)
         t += dt
         if case .bargeIn(let pcm16) = res.action {
             triggered = true
             flushedBytes = pcm16.count
-            assertTrue(idx == 2, "Expected clause-pause barge-in on frame 2 (~64 ms), triggered at frame \(idx)")
+            assertTrue(idx == 4, "Expected clause-pause barge-in on frame 4 (~128 ms), triggered at frame \(idx)")
         } else if triggered {
             postTriggerPassed = res.isGateOpen && res.outputSamples.count == fSize && res.outputRms > 0.020
         }
@@ -788,11 +795,11 @@ func testClausePauseBargeInDuringActivePlayback() {
     print("[CloudRealtimeTests] PASS testClausePauseBargeInDuringActivePlayback (echoEnv=\(String(format: "%.4f", 0.004)), flushedBytes=\(flushedBytes))")
 }
 
-// MARK: - Test 16: Quick Post-Speech Recovery (180 ms after AI finishes, normal voice 0.025 passes immediately!)
-func testQuickPostSpeechRecoveryAfter160msTail() {
+// MARK: - Test 16: Quick Post-Speech Recovery (400 ms after AI finishes, normal voice 0.025 passes immediately!)
+func testQuickPostSpeechRecoveryAfter380msTail() {
     var cfg = RealtimeAudioGateConfig()
     cfg.sampleRate = 24_000
-    assertTrue(abs(cfg.echoReverbTailSeconds - 0.160) < 0.001, "Expected crisp 160 ms default echo tail, got \(cfg.echoReverbTailSeconds)")
+    assertTrue(abs(cfg.echoReverbTailSeconds - 0.380) < 0.001, "Expected 380 ms default echo tail, got \(cfg.echoReverbTailSeconds)")
 
     let gate = RealtimeAudioGate(config: cfg)
     let fSize = gate.frameSize
@@ -817,26 +824,26 @@ func testQuickPostSpeechRecoveryAfter160msTail() {
     let tEnd = t
     gate.onPlaybackBufferCompleted(at: tEnd)
 
-    // At +80 ms (inside 160 ms tail), decaying reverb echo (RMS 0.03) is still blocked
+    // At +180 ms (inside 380 ms tail), decaying reverb echo (RMS 0.03) is still blocked
     let reverb = makeSineSamples(count: fSize, sampleRate: 24_000, frequencyHz: 400.0, rmsTarget: 0.03, sampleOffset: sampleOffset)
     sampleOffset += fSize
-    let midTailRes = gate.process(samples: reverb, playbackRms: 0.0, at: tEnd + 0.080)
-    assertTrue(midTailRes.isEchoBlocked && !midTailRes.didTriggerBargeIn && midTailRes.outputRms == 0.0, "Reverb inside 160 ms tail must remain blocked")
+    let midTailRes = gate.process(samples: reverb, playbackRms: 0.0, at: tEnd + 0.180)
+    assertTrue(midTailRes.isEchoBlocked && !midTailRes.didTriggerBargeIn && midTailRes.outputRms == 0.0, "Reverb inside 380 ms tail must remain blocked")
 
-    // At +180 ms after AI finished (well before old 500 ms dead-zone!), normal voice (RMS 0.025) passes immediately!
+    // At +400 ms after AI finished, normal voice (RMS 0.025) passes immediately!
     let v1 = makeSineSamples(count: fSize, sampleRate: 24_000, frequencyHz: 400.0, rmsTarget: 0.025, sampleOffset: sampleOffset)
     sampleOffset += fSize
     let v2 = makeSineSamples(count: fSize, sampleRate: 24_000, frequencyHz: 400.0, rmsTarget: 0.025, sampleOffset: sampleOffset)
-    let r1 = gate.process(samples: v1, playbackRms: 0.0, at: tEnd + 0.180)
-    let r2 = gate.process(samples: v2, playbackRms: 0.0, at: tEnd + 0.180 + dt)
+    let r1 = gate.process(samples: v1, playbackRms: 0.0, at: tEnd + 0.400)
+    let r2 = gate.process(samples: v2, playbackRms: 0.0, at: tEnd + 0.400 + dt)
 
-    assertTrue(!r1.isEchoBlocked && !r2.isEchoBlocked, "160 ms tail must have expired by +180 ms")
+    assertTrue(!r1.isEchoBlocked && !r2.isEchoBlocked, "380 ms tail must have expired by +400 ms")
     assertTrue(
         r2.isGateOpen && r2.outputRms > 0.015 && r2.outputRms < 0.040,
-        "Normal human voice (RMS 0.025) at +180 ms must pass cleanly with zero stale AI echo leak, got rms=\(r2.outputRms)"
+        "Normal human voice (RMS 0.025) at +400 ms must pass cleanly with zero stale AI echo leak, got rms=\(r2.outputRms)"
     )
 
-    print("[CloudRealtimeTests] PASS testQuickPostSpeechRecoveryAfter160msTail (tailMs=160, outputRmsAt180ms=\(String(format: "%.4f", r2.outputRms)))")
+    print("[CloudRealtimeTests] PASS testQuickPostSpeechRecoveryAfter380msTail (tailMs=380, outputRmsAt400ms=\(String(format: "%.4f", r2.outputRms)))")
 }
 
 // MARK: - Test 17: Quiet ambient noise, 50 Hz hum, and single-frame click spikes still produce 0 false triggers
@@ -908,7 +915,7 @@ func testQuietAmbient50HzHumAndClickSpikesZeroFalseTriggers() {
 // MARK: - Test 18: PlaybackQueue 32 ms envelope timeline tracks speech-to-pause loudness and clears cleanly
 func testPlaybackQueueEnvelopeTimelineTracksLiveRmsAndClears() {
     let queue = RealtimeAudioPlaybackQueue()
-    assertTrue(abs(queue.echoReverbTailSeconds - 0.160) < 0.001, "Expected 160 ms default playback reverb tail")
+    assertTrue(abs(queue.echoReverbTailSeconds - 0.380) < 0.001, "Expected 380 ms default playback reverb tail")
 
     // Build 256 ms @ 24 kHz: first 128 ms loud speech (RMS 0.25), second 128 ms quiet pause (RMS 0.003)
     let loudPart = makeSineSamples(count: 3_072, sampleRate: 24_000, frequencyHz: 420.0, rmsTarget: 0.25)
@@ -1180,14 +1187,14 @@ func testGenuineLoudServerFramesEngageEchoGuardAndAllowRealBargeIn() {
         assertTrue(res.outputSamples.count == fSize && res.outputRms == 0.0, "Continuous mode must emit equal-length digital zeros during echo block")
     }
 
-    // 4. Genuine human double-talk (RMS 0.26) breaks through on frame 3 (~96 ms) -> fires real .bargeIn!
+    // 4. Genuine human double-talk (RMS 0.26) breaks through on frame 5 (~160 ms) -> fires real .bargeIn!
     var didBargeIn = false
-    for idx in 1...3 {
+    for idx in 1...5 {
         let human = makeSineSamples(count: fSize, sampleRate: 24_000, frequencyHz: 520.0, rmsTarget: 0.26, sampleOffset: sampleOffset)
         sampleOffset += fSize
         let res = gate.process(samples: human, playbackRms: queue.currentPlaybackRms(at: t), at: t)
         t += dt
-        if idx == 3 {
+        if idx == 5 {
             assertTrue(res.didTriggerBargeIn, "Genuine double-talk over audible AI speech MUST trigger barge-in")
             if case .bargeIn(let pcm16) = res.action {
                 assertTrue(pcm16.count == fSize * 2, "Continuous mode barge-in must preserve exact 1-frame 1:1 size, got \(pcm16.count)")
@@ -1324,7 +1331,7 @@ struct CloudRealtimeTestRunner {
             testZeroSelfInterruptionDuringActivePlayback()
             testNaturalDoubleTalkVoiceBargeInWithPreRollFlush()
             testClausePauseBargeInDuringActivePlayback()
-            testQuickPostSpeechRecoveryAfter160msTail()
+            testQuickPostSpeechRecoveryAfter380msTail()
             testQuietAmbient50HzHumAndClickSpikesZeroFalseTriggers()
             testPlaybackQueueEnvelopeTimelineTracksLiveRmsAndClears()
             testAgentHandoffEventDecodingAndDisplayTarget()

@@ -547,7 +547,7 @@ final class RealtimeAudioPlaybackQueue: @unchecked Sendable {
     let audibleHoldSeconds: TimeInterval
 
     init(
-        echoReverbTailSeconds: TimeInterval = 0.160,
+        echoReverbTailSeconds: TimeInterval = 0.380,
         audibleHoldSeconds: TimeInterval = RealtimeAudioGateConfig.audibleOutputHoldSeconds
     ) {
         self.echoReverbTailSeconds = max(0, echoReverbTailSeconds)

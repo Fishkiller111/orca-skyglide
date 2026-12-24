@@ -3,7 +3,7 @@
   "execution": "trusted-worker",
   "id": "skyglide",
   "name": "SkyGlide",
-  "version": "0.9.0-beta.1",
+  "version": "0.9.0",
   "description": "Native macOS Computer Use powered by a clean-room Rust AXObserver daemon, dual-track background multi-lane CUA, Skydive Aurora Liquid Glass window glow & optical pointer, full-duplex Live Voice Floating Island (OpenAI GPT-Live/Realtime, Gemini Live, Qwen-Omni & local Whisper/Qwen3-ASR), and universal /skyglide MCP/CLI integration.",
   "author": {
     "name": "Fishkiller111",

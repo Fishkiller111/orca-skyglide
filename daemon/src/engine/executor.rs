@@ -101,6 +101,8 @@ pub struct RunRecord {
     pub goal: String,
     pub app: Option<String>,
     pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     pub started_at_ms: u64,
     pub finished_at_ms: u64,
     pub telemetry: RunTelemetry,
@@ -3424,6 +3426,9 @@ impl SkyGlideEngine {
                 goal: format!("launch {resolved_name}"),
                 app: Some(resolved_name.clone()),
                 status: status.clone(),
+                reason: (!matches!(status.as_str(), "ok" | "preview"))
+                    .then(|| detail.clone())
+                    .flatten(),
                 started_at_ms,
                 finished_at_ms: now_ms(),
                 telemetry: telemetry.clone(),
@@ -3681,6 +3686,7 @@ impl SkyGlideEngine {
                 goal: "act launch".to_string(),
                 app: last_selector.as_ref().and_then(|s| s.app.clone()),
                 status: final_status.clone(),
+                reason: final_reason.clone(),
                 started_at_ms,
                 finished_at_ms: now_ms(),
                 telemetry: telemetry.clone(),
@@ -4416,6 +4422,7 @@ impl SkyGlideEngine {
             goal: format!("act ({} command(s))", parsed_cmds.len()),
             app: Some(snap.app.name.clone()),
             status: final_status.clone(),
+            reason: final_reason.clone(),
             started_at_ms,
             finished_at_ms: now_ms(),
             telemetry: telemetry.clone(),
@@ -4943,6 +4950,7 @@ impl SkyGlideEngine {
                 goal: "declarative apply".to_string(),
                 app: Some(snap.app.name.clone()),
                 status: status.to_string(),
+                reason: reason.clone(),
                 started_at_ms,
                 finished_at_ms: now_ms(),
                 telemetry: telemetry.clone(),
@@ -5250,6 +5258,9 @@ impl SkyGlideEngine {
                         goal: params.goal.clone(),
                         app: Some(lres.resolved_name.clone()),
                         status: lres.status.clone(),
+                        reason: (!matches!(lres.status.as_str(), "ok" | "preview"))
+                            .then(|| lres.detail.clone())
+                            .flatten(),
                         started_at_ms,
                         finished_at_ms: now_ms(),
                         telemetry: telemetry.clone(),
@@ -5998,6 +6009,7 @@ impl SkyGlideEngine {
                 goal: params.goal.clone(),
                 app: Some(snap.app.name.clone()),
                 status: final_status.clone(),
+                reason: final_reason.clone(),
                 started_at_ms,
                 finished_at_ms: now_ms(),
                 telemetry: telemetry.clone(),

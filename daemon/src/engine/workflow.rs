@@ -1133,6 +1133,7 @@ pub async fn execute_workflow(
         goal: wf_goal,
         app: params.workflow.steps.first().map(|s| s.app.clone()),
         status: final_status.clone(),
+        reason: final_reason.clone(),
         started_at_ms,
         finished_at_ms: now_ms(),
         telemetry,

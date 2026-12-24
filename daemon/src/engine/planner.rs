@@ -239,7 +239,25 @@ impl AgyStreamSession {
         }
         let session = self.clone();
         tokio::spawn(async move {
-            let _ = session.prewarm(binary_path, model, reset).await;
+            let _ = session.prewarm_inner(binary_path, model, reset, true).await;
+        });
+    }
+
+    /// Re-warms the persistent `agy` process after a turn failure while preserving `last_error`.
+    pub fn prewarm_in_background_preserving_error(
+        &self,
+        binary_path: String,
+        model: String,
+        reset: bool,
+    ) {
+        if self.shutdown_cancel.is_cancelled() {
+            return;
+        }
+        let session = self.clone();
+        tokio::spawn(async move {
+            let _ = session
+                .prewarm_inner(binary_path, model, reset, false)
+                .await;
         });
     }
 
@@ -249,6 +267,16 @@ impl AgyStreamSession {
         binary_path: String,
         model: String,
         reset: bool,
+    ) -> Result<WarmSessionSnapshot, PlannerError> {
+        self.prewarm_inner(binary_path, model, reset, true).await
+    }
+
+    async fn prewarm_inner(
+        &self,
+        binary_path: String,
+        model: String,
+        reset: bool,
+        clear_error: bool,
     ) -> Result<WarmSessionSnapshot, PlannerError> {
         if self.shutdown_cancel.is_cancelled() {
             return Err(PlannerError::Cancelled);
@@ -270,7 +298,9 @@ impl AgyStreamSession {
                 m.turns = turns;
                 m.model = Some(model.clone());
                 m.pid = pid;
-                m.last_error = None;
+                if clear_error {
+                    m.last_error = None;
+                }
             })
             .await;
             return Ok(self.snapshot().await);
@@ -285,7 +315,9 @@ impl AgyStreamSession {
             m.turns = 0;
             m.model = Some(model.clone());
             m.pid = None;
-            m.last_error = None;
+            if clear_error {
+                m.last_error = None;
+            }
         })
         .await;
 
@@ -310,7 +342,9 @@ impl AgyStreamSession {
                     m.turns = 0;
                     m.model = Some(model);
                     m.pid = pid;
-                    m.last_error = None;
+                    if clear_error {
+                        m.last_error = None;
+                    }
                 })
                 .await;
                 Ok(self.snapshot().await)
@@ -440,7 +474,7 @@ impl AgyStreamSession {
             })
             .await;
             drop(guard);
-            self.prewarm_in_background(binary_path, model, false);
+            self.prewarm_in_background_preserving_error(binary_path, model, false);
             return Err(PlannerError::Transport(format!(
                 "failed writing turn to agy stdin: {err}"
             )));
@@ -702,7 +736,7 @@ impl AgyStreamSession {
                 })
                 .await;
                 drop(guard);
-                self.prewarm_in_background(binary_path, model, false);
+                self.prewarm_in_background_preserving_error(binary_path, model, false);
                 Err(PlannerError::Transport(msg))
             }
         }

@@ -150,8 +150,6 @@ struct AudioOutputDeviceInfo: Sendable, Equatable {
             isHeadset = true
         } else if hasHeadsetKeyword {
             isHeadset = true
-        } else if transportType == transportBluetooth || transportType == transportBluetoothLE {
-            isHeadset = true
         } else {
             isHeadset = false
         }
@@ -256,8 +254,8 @@ struct RealtimeAudioGateConfig: Sendable, Equatable {
     var preRollDurationMs: Int = 280
     var hangTailDurationMs: Int = 500
     var postHangSilenceDurationMs: Int = 700
-    /// Crisp post-playback room-reverb tail (160 ms replaces sluggish 500 ms dead-zone).
-    var echoReverbTailSeconds: TimeInterval = 0.160
+    /// Post-playback room-reverb tail (380 ms covers speaker-to-mic acoustic propagation + room decay).
+    var echoReverbTailSeconds: TimeInterval = 0.380
 
     var onsetConsecutiveFrames: Int = 2
     var minOpenRms: Float = 0.014
@@ -275,31 +273,31 @@ struct RealtimeAudioGateConfig: Sendable, Equatable {
     /// Enables real-time playback-envelope echo coupling + dual-path human voice barge-in.
     var doubleTalkBargeInEnabled: Bool = true
 
-    /// Acoustic decay horizon (ms) for `echoEnvelope` (~-20 dB decay across 120 ms).
-    var echoEnvelopeDecayMs: Double = 120.0
-    /// Initial conservative speaker-to-mic room coupling gain prior.
-    var initialEchoGain: Float = 0.55
+    /// Acoustic decay horizon (ms) for `echoEnvelope` (~-20 dB decay across 220 ms).
+    var echoEnvelopeDecayMs: Double = 220.0
+    /// Initial conservative speaker-to-mic room coupling gain prior (prevents upward-adaptation deadlock on high-gain desk mics).
+    var initialEchoGain: Float = 0.85
     var minEchoGain: Float = 0.08
-    var maxEchoGain: Float = 1.40
+    var maxEchoGain: Float = 1.80
     /// Asymmetric learning rates: slow upward (only when stable) so voice spikes never inflate `echoGain`.
     var echoGainUpAlpha: Float = 0.06
     var echoGainDownAlpha: Float = 0.18
-    var echoGainUpMaxRatio: Float = 1.35
+    var echoGainUpMaxRatio: Float = 1.85
     var minEchoEnvelopeForAdaptation: Float = 0.015
 
-    /// Path A — Talking Over AI (Double-Talk): 3 consecutive frames (~96 ms).
-    var bargeInEchoMultiplier: Float = 1.55
+    /// Path A — Talking Over AI (Double-Talk): 5 consecutive frames (~160 ms).
+    var bargeInEchoMultiplier: Float = 1.85
     var bargeInNoiseMultiplier: Float = 3.0
-    var bargeInMinMicRms: Float = 0.024
+    var bargeInMinMicRms: Float = 0.032
     var bargeInExcessNoiseMultiplier: Float = 2.2
-    var bargeInMinExcessRms: Float = 0.016
-    var bargeInDoubleTalkConsecutiveFrames: Int = 3
+    var bargeInMinExcessRms: Float = 0.022
+    var bargeInDoubleTalkConsecutiveFrames: Int = 5
 
-    /// Path B — Talking During AI's Natural Clause Pause: 2 consecutive frames (~64 ms).
-    var clausePauseMaxEchoEnvelope: Float = 0.012
+    /// Path B — Talking During AI's Natural Clause Pause: 4 consecutive frames (~128 ms).
+    var clausePauseMaxEchoEnvelope: Float = 0.008
     var clausePauseNoiseMultiplier: Float = 2.6
-    var clausePauseMinMicRms: Float = 0.018
-    var clausePauseConsecutiveFrames: Int = 2
+    var clausePauseMinMicRms: Float = 0.028
+    var clausePauseConsecutiveFrames: Int = 4
 
     /// When `true`, outputs digital zero silence frames during the 700 ms post-hang
     /// server-VAD-commit window and pauses forwarding during idle silence / echo blocking.
