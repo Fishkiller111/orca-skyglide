@@ -520,6 +520,9 @@ final class VoicePanelController: NSObject, NSTextFieldDelegate {
     private var hideGeneration: UInt64 = 0
     private var bargeInResetTask: Task<Void, Never>?
 
+    var isPanelOpen: Bool { isOpen }
+    var onVisibilityChanged: (@MainActor (Bool) -> Void)?
+
     init(client: OverlayClient, locale: String) {
         self.client = client
         self.locale = locale
@@ -817,6 +820,7 @@ final class VoicePanelController: NSObject, NSTextFieldDelegate {
             return
         }
         isOpen = true
+        onVisibilityChanged?(true)
         hideGeneration &+= 1
         let showGen = hideGeneration
         setKeyboardExpanded(false, animated: false)
@@ -927,6 +931,7 @@ final class VoicePanelController: NSObject, NSTextFieldDelegate {
             return
         }
         isOpen = false
+        onVisibilityChanged?(false)
         bargeInResetTask?.cancel()
         bargeInResetTask = nil
         setKeyboardExpanded(false, animated: false)
@@ -954,7 +959,9 @@ final class VoicePanelController: NSObject, NSTextFieldDelegate {
     }
 
     func shutdown() {
+        let wasOpen = isOpen
         isOpen = false
+        if wasOpen { onVisibilityChanged?(false) }
         bargeInResetTask?.cancel()
         bargeInResetTask = nil
         hideGeneration &+= 1

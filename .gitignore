@@ -12,6 +12,7 @@ dist/
 # macOS / Swift / IDE
 .DS_Store
 overlay/build/
+app/build/
 *.swp
 *.swo
 .vscode/

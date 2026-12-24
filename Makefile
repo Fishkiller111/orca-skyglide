@@ -1,7 +1,8 @@
-.PHONY: build-daemon install-daemon build-overlay build-all package-release test-daemon test-plugin check-plugin test bench dev-install clean
+.PHONY: build-daemon install-daemon build-overlay build-app install-app build-all package-release test-daemon test-plugin check-plugin test bench dev-install clean
 
 BIN_CACHE_DIR := $(HOME)/Library/Caches/orca-skyglide/bin
 RELEASE_BIN := daemon/target/release/skyglide-daemon
+APP_INSTALL_DIR := $(HOME)/Applications
 
 build-daemon:
 	cd daemon && cargo build --release
@@ -16,7 +17,17 @@ install-daemon: build-daemon
 build-overlay:
 	SKYGLIDE_BIN_CACHE_DIR="$(BIN_CACHE_DIR)" bash overlay/build.sh
 
-build-all: install-daemon build-overlay
+build-app: install-daemon
+	bash app/build.sh
+
+install-app: build-app
+	mkdir -p "$(APP_INSTALL_DIR)"
+	rm -rf "$(APP_INSTALL_DIR)/SkyGlide.app"
+	cp -R "dist/SkyGlide.app" "$(APP_INSTALL_DIR)/SkyGlide.app"
+	codesign --verify --deep --strict "$(APP_INSTALL_DIR)/SkyGlide.app"
+	@echo "SkyGlide standalone app installed to: $(APP_INSTALL_DIR)/SkyGlide.app"
+
+build-all: install-daemon build-overlay build-app
 
 package-release:
 	bash scripts/package-release.sh
@@ -42,10 +53,11 @@ dev-install: build-all check-plugin
 	@echo ""
 	@echo "SkyGlide daemon installed to:  $(BIN_CACHE_DIR)/skyglide-daemon"
 	@echo "SkyGlide overlay installed to: $(BIN_CACHE_DIR)/SkyGlide Overlay.app"
+	@echo "SkyGlide standalone app built: $(CURDIR)/dist/SkyGlide.app"
 	@echo "To load and approve the plugin in Orca, run:"
 	@echo "  orca plugin dev load $(CURDIR)/plugin --json"
 	@echo "  (then inspect the printed grant list and approve with the fingerprint Orca returns)"
 
 clean:
 	cd daemon && cargo clean
-	rm -rf overlay/build plugin/.orca dist
+	rm -rf overlay/build app/build plugin/.orca dist
