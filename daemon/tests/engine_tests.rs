@@ -834,6 +834,9 @@ for raw in sys.stdin:
     turn += 1
     content = msg.get("message", {}).get("content", "")
 
+    if "reconnect-before-action" in content and "Round: 1/" in content:
+        sys.exit(12)
+
     def emit_delta(text):
         print(json.dumps({
             "event": "step_update",
@@ -5518,4 +5521,59 @@ async fn v19_window_glow_states_and_background_suppression() {
         vec!["observing", "acting", "approval", "success"]
     );
     assert!(saw_clear, "glow test mode must finish with overlay_clear");
+}
+
+#[tokio::test]
+async fn session_scoped_planner_reconnects_only_before_first_action() {
+    let mock = write_mock_agy_script("isolated-reconnect");
+    let driver = Arc::new(MockPlatformDriver::with_demo_desktop());
+    let mut cfg = RuntimeConfig::default();
+    cfg.planner.provider = PlannerProvider::AntigravityCli;
+    cfg.planner.agy_bin = Some(mock.to_string_lossy().into_owned());
+    cfg.planner.orca_bin = Some("/nonexistent/orca-cli".into());
+    cfg.planner.auto_prewarm = false;
+    let engine = test_engine(driver.clone(), cfg);
+    let run = |session: &str, goal: &str| {
+        engine.run_task(TaskParams {
+            session: Some(session.into()),
+            mode: Some(ExecutionMode::Background),
+            goal: goal.into(),
+            selector: TargetSelector {
+                app: Some("Acme Settings".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+    };
+    let r = run("isolation-A", "reconnect-before-action").await.unwrap();
+    assert_eq!(r.status, "ok", "{:?}", r.reason);
+    assert_eq!(r.telemetry.planner_rounds, 2);
+    assert_eq!(
+        driver
+            .recorded_actions()
+            .await
+            .iter()
+            .filter(|a| a.kind == "set_value")
+            .count(),
+        1
+    );
+    let a = engine.planner.session_for("isolation-A");
+    let b = engine.planner.session_for("isolation-B");
+    let pid = a.snapshot().await.pid.unwrap();
+    assert_eq!(b.snapshot().await.pid, None);
+    let r2 = run("isolation-B", "set project title through planner")
+        .await
+        .unwrap();
+    assert_eq!(r2.status, "ok", "{:?}", r2.reason);
+    assert_ne!(pid, b.snapshot().await.pid.unwrap());
+    assert!(r2.telemetry.startup_ms > 0);
+    let r3 = run("isolation-A", "Enable Auto Sync via planner")
+        .await
+        .unwrap();
+    assert_eq!(r3.status, "ok");
+    assert_eq!(a.snapshot().await.pid, Some(pid));
+    assert!(engine.list_active_lanes().await.is_empty());
+    a.shutdown().await;
+    b.shutdown().await;
+    std::fs::remove_file(mock).unwrap();
 }

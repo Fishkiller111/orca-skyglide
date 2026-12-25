@@ -175,6 +175,14 @@ pub struct FrameCache {
 }
 
 impl FrameCache {
+    pub fn invalidate_window(&mut self, session: &str, pid: i32, id: u32) {
+        self.frames
+            .retain(|_, f| f.session != session || f.pid != pid || f.window_id != id);
+        self.order.retain(|key| self.frames.contains_key(key));
+        self.latest_by_session_window
+            .remove(&(session.to_owned(), pid, id));
+    }
+
     pub fn new() -> Self {
         Self::default()
     }

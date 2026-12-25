@@ -1179,6 +1179,12 @@ mod sys {
             return Ok((app, win, other_windows_count));
         }
 
+        if let Some(id) = selector.window_id.filter(|&id| id != 0) {
+            return Err(PlatformError::WindowNotFound(format!(
+                "window {id} is no longer available"
+            )));
+        }
+
         // If caller explicitly passed a PID without a layer-0 window (e.g. Dock, Finder desktop,
         // or background/minimized app), resolve gracefully instead of failing with window not found.
         if let Some(pid) = selector.pid {
@@ -1220,11 +1226,48 @@ mod sys {
         )))
     }
 
+    // Browser windows often have identical titles and geometry. Match their
+    // WindowServer ID both while observing and when resolving the action path.
+    // The private bridge is optional: never require it at load time.
+    fn browser_window_id(window: AXUIElementRef) -> Option<u32> {
+        if let Some(id) = ax_attr_string(window, "AXWindowNumber")
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|v| *v != 0)
+        {
+            return Some(id);
+        }
+        type Lookup = unsafe extern "C" fn(AXUIElementRef, *mut u32) -> AXError;
+        static BRIDGE: OnceLock<Option<Lookup>> = OnceLock::new();
+        unsafe extern "C" {
+            fn dlsym(handle: *mut c_void, name: *const std::ffi::c_char) -> *mut c_void;
+        }
+        let lookup = (*BRIDGE.get_or_init(|| {
+            // SAFETY: Darwin RTLD_DEFAULT is (void *)-2. ApplicationServices
+            // stays loaded for the process lifetime. Check availability first.
+            let symbol =
+                unsafe { dlsym((-2isize) as *mut c_void, c"_AXUIElementGetWindow".as_ptr()) };
+            if symbol.is_null() {
+                None
+            } else {
+                // SAFETY: the symbol uses AXError(AXUIElementRef, CGWindowID *).
+                Some(unsafe { std::mem::transmute::<*mut c_void, Lookup>(symbol) })
+            }
+        }))?;
+        let mut id = 0;
+        // SAFETY: the caller owns the AX window during this synchronous call.
+        (unsafe { lookup(window, &mut id) } == 0 && id != 0).then_some(id)
+    }
+
     pub fn find_ax_window_element(
         app_elem: AXUIElementRef,
         target: &WindowInfo,
     ) -> Option<CfOwned> {
         let windows = ax_children(app_elem, "AXWindows");
+        if target.window_id != 0 && !target.is_popup && is_browser_app(&target.app_name, None) {
+            return windows
+                .into_iter()
+                .find(|w| browser_window_id(w.0) == Some(target.window_id));
+        }
         if windows.is_empty() {
             return ax_copy_attr(app_elem, "AXFocusedWindow")
                 .or_else(|| ax_copy_attr(app_elem, "AXMainWindow"));
@@ -1552,7 +1595,13 @@ mod sys {
             } else {
                 options.max_nodes.max(1)
             };
-        let budget_ms = if matcher.is_some() {
+        // Protected page lookups must reach the video overlay *after* the feed.
+        // Give the same bounded walk more time under load. The deadline is a
+        // ceiling, never a delay. Browser tabs/toolbars cannot be page targets.
+        let page_only = crate::engine::is_task_page_query(options.query.as_deref());
+        let budget_ms = if page_only {
+            1400
+        } else if matcher.is_some() {
             AX_WALK_BUDGET_MS
         } else if !web_areas.is_empty() {
             90
@@ -1618,7 +1667,10 @@ mod sys {
         ctx.kept_cap = effective_max_nodes;
         ctx.max_depth = options.max_depth;
         ctx.skip_paths = &web_paths;
-        if ctx.kept < ctx.kept_cap && ctx.visited < ctx.max_visited && Instant::now() < ctx.deadline
+        if !page_only
+            && ctx.kept < ctx.kept_cap
+            && ctx.visited < ctx.max_visited
+            && Instant::now() < ctx.deadline
         {
             let raw_children = ax_children(win_elem, "AXChildren");
             for (idx, child) in raw_children.into_iter().enumerate() {
@@ -3260,6 +3312,11 @@ impl PlatformDriver for MacOsPlatformDriver {
                 let win_elem = sys::find_ax_window_element(app_elem.0, &window);
 
                 let is_browser = is_browser_app(&app.name, app.bundle_id.as_deref());
+                if is_browser && window.window_id != 0 && !window.is_popup && win_elem.is_none() {
+                    return Err(PlatformError::WindowNotFound(format!(
+                        "cannot verify browser AX window {}", window.window_id
+                    )));
+                }
                 let mut scroll_info = None;
                 let mut browser_url = None;
                 let mut root = if let Some(ref we) = win_elem {

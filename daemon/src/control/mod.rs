@@ -293,12 +293,15 @@ async fn voice_realtime_ws_handler(
     Ok(ws.on_upgrade(move |socket| handle_realtime_websocket(engine, socket)))
 }
 
-async fn health_handler() -> impl IntoResponse {
+async fn health_handler(State(engine): State<Arc<SkyGlideEngine>>) -> impl IntoResponse {
+    let busy =
+        !engine.list_active_lanes().await.is_empty() || engine.voice_session_state().await.open;
     (
         StatusCode::OK,
         Json(json!({
             "ok": true,
             "service": "skyglide-daemon",
+            "busy": busy,
             "version": env!("CARGO_PKG_VERSION"),
             "pid": std::process::id()
         })),
@@ -596,28 +599,20 @@ async fn voice_dispatch_handler(
             TargetSelector::default()
         };
 
-    let goal = if let Some(until) = req
-        .until
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        format!("{trimmed} (until: {until})")
-    } else {
-        trimmed.to_string()
-    };
-
     match engine
         .run_task(TaskParams {
             selector,
-            goal,
+            goal: trimmed.to_string(),
+            session: Some("voice-local".into()),
+            until: req.until,
             mode: req.mode,
             ..TaskParams::default()
         })
         .await
     {
         Ok(result) => {
-            let value = serde_json::to_value(result).unwrap_or_else(|_| json!({ "status": "ok" }));
+            let value =
+                serde_json::to_value(result).unwrap_or_else(|_| json!({ "status": "unverified" }));
             Ok((StatusCode::OK, Json(value)))
         }
         Err(err) => Ok((

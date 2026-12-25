@@ -31,7 +31,7 @@
 </p>
 
 > [!NOTE]
-> **公测版本 — `v0.9.0-beta.1`（`0.9 Beta`）**：本版本整合了双轨多通道后台执行引擎、Skydive 极光液态玻璃全视觉重构、4 协议云端全双工实时语音（含原生 OpenAI GPT-Live `/v1/live/sessions`）、连续 24&nbsp;kHz 回声门控音频时钟、本地 Apple Metal Whisper / `Qwen3-ASR` 以及通用 `/skyglide` 技能。在迈向 `1.0.0` 正式版前，接口与视觉细节可能持续打磨。
+> **最新版本 — `v0.9.1`（Orca 插件二进制包）与 `standalone-v0.9.1`（macOS 独立客户端，构建号 92）**：整合了双轨多通道后台执行引擎、Skydive 极光液态玻璃界面、4 协议云端全双工实时语音、本地 Apple Metal Whisper / `Qwen3-ASR`、独立版 `SkyGlide.app`，以及 `0.9.1` 可靠性与性能修复（执行证据与结束标记分离、按会话复用规划进程、中文快捷路径、系统窗口号精确匹配、有界回读校验与失败原因保留）。在迈向 `1.0.0` 正式版前，接口与视觉细节可能持续打磨。
 
 ---
 
@@ -145,9 +145,10 @@ make bench
 
 ## 快速开始
 
-### 1. 在 Orca 中安装（预编译 Apple Silicon 安装包）
-- 打开 **Orca → Plugins → Install Plugin**，填入 `https://github.com/Fishkiller111/orca-skyglide`（或直接加载本地 `./plugin`）。
-- 首次启用时自动下载并 SHA-256 校验 `skyglide-macos-arm64-v0.9.0-beta.1.tar.gz` 至 `~/Library/Caches/orca-skyglide/bin/`，无需本机安装 Rust 或 Swift 工具链。
+### 1. 在 Orca 中安装（预编译 Apple Silicon 安装包）或下载独立客户端
+- **macOS 独立客户端（无需安装 Orca）**：前往 [`standalone-v0.9.1`](https://github.com/Fishkiller111/orca-skyglide/releases/tag/standalone-v0.9.1) 下载 `SkyGlide-standalone-v0.9.1-macos-arm64.dmg`，核对 `SHA256SUMS.txt` 后将 `SkyGlide.app` 拖入“应用程序”（临时签名，未经 Apple 公证）。
+- **Orca 插件**：打开 **Orca → Plugins → Install Plugin**，填入 `https://github.com/Fishkiller111/orca-skyglide`（或直接加载本地 `./plugin`）。
+- 首次启用时自动从 [`v0.9.1`](https://github.com/Fishkiller111/orca-skyglide/releases/tag/v0.9.1) 下载并 SHA-256 校验 `skyglide-macos-arm64-v0.9.1.tar.gz` 至 `~/Library/Caches/orca-skyglide/bin/`，无需本机安装 Rust 或 Swift 工具链。
 
 ### 2. 从源码构建（macOS 15+ · Apple Silicon）
 ```sh
@@ -184,6 +185,7 @@ bash scripts/install-skill.sh
 
 - [x] **`v0.1`–`v0.3`**：净室 Rust `AXObserver` 守护进程、三层引擎、纯 Rust SoM、毛玻璃风险确认 HUD、跨窗口工作流
 - [x] **`v0.9.0-beta.1`（`0.9 Beta`）**：SHA-256 自动二进制引导、本地 Metal Whisper 与 `Qwen3-ASR`、通用 `/skyglide` 技能、4 协议全双工实时语音悬浮岛（含原生 OpenAI GPT-Live `/v1/live/sessions` 与连续 24&nbsp;kHz 回声门控）、双轨不抢焦点多通道后台 CUA、Skydive 极光液态玻璃全视觉重构、极简 3 标签设置
+- [x] **`v0.9.1` / `standalone-v0.9.1`**：原生 macOS 独立客户端 `SkyGlide.app`、执行证据与状态分离、失败原因保留、按会话复用规划进程、系统窗口号精确匹配、中文快捷路径与有界回读校验
 - [ ] **`v0.9.x` 公测打磨**：社区反馈修复、Apple Developer ID 公证安装包、扩展更多应用模板
 - [ ] **`v1.0.0` 正式版**：正式上架 Orca 插件目录
 

@@ -67,6 +67,7 @@ struct AppEntry: Codable, Sendable {
 }
 
 struct VoiceDispatchTelemetry: Codable, Sendable {
+    let completion: String?
     let observeMs: UInt64?
     let totalMs: UInt64?
     let stepsDispatched: Int?
@@ -786,14 +787,14 @@ actor OverlayClient {
                             } else if eventType == "run_finished",
                                       let rec = rawObj["record"] as? [String: Any] {
                                 let runId = rec["runId"] as? String
-                                let status = rec["status"] as? String ?? "ok"
+                                let status = rec["status"] as? String ?? "unverified"
                                 let tel = rec["telemetry"] as? [String: Any]
                                 let totalMs = (tel?["totalMs"] as? NSNumber)?.uint64Value
                                 let summary = rec["summary"] as? String
                                 let reason = rec["reason"] as? String
                                 onRunEvent?(.runFinished(
                                     runId: runId,
-                                    status: status,
+                                    status: status == "ok" ? (tel?["completion"] as? String ?? status) : status,
                                     totalMs: totalMs,
                                     summary: summary,
                                     reason: reason

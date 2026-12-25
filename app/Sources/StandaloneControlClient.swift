@@ -136,11 +136,12 @@ actor StandaloneControlClient {
         }
         return runs.map { item in
             let goal = (item["goal"] as? String) ?? ""
-            let status = (item["status"] as? String) ?? "ok"
+            let status = (item["status"] as? String) ?? "unknown"
             let mode = (item["mode"] as? String) ?? "drive"
             let tel = item["telemetry"] as? [String: Any]
             let totalMs = (tel?["totalMs"] as? NSNumber)?.uint64Value
-            return StandaloneHistoryEntry(goal: goal, status: status, mode: mode, totalMs: totalMs)
+            let stage = status == "ok" ? (tel?["completion"] as? String ?? status) : status
+            return StandaloneHistoryEntry(goal: goal, status: stage, mode: mode, totalMs: totalMs)
         }
     }
 

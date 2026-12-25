@@ -178,7 +178,16 @@ final class DaemonManager {
                 do {
                     let (data, resp) = try await session.data(from: url)
                     if let http = resp as? HTTPURLResponse, http.statusCode == 200 {
-                        let ver = ((try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["version"] as? String) ?? "0.9"
+                        guard !Task.isCancelled, self.port == expectedPort else { return }
+                        let expected = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+                        guard let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                              body["service"] as? String == "skyglide-daemon",
+                              let ver = body["version"] as? String, ver == expected,
+                              let pid = body["pid"] as? Int32, pid == self.process?.processIdentifier else {
+                            self.stop()
+                            self.updateState(.failed("Daemon identity or version mismatch. Rebuild SkyGlide.app."))
+                            return
+                        }
                         self.updateState(.running(port: expectedPort, version: ver))
                         return
                     }

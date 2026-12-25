@@ -82,7 +82,7 @@ function createGoodArchive(workDir: string, version: string): { archivePath: str
   chmodSync(overlayExec, 0o755)
   writeFileSync(
     join(payloadDir, OVERLAY_APP_NAME, 'Contents', 'Info.plist'),
-    '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict></dict></plist>\n',
+    '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>' + version + '</string></dict></plist>\n',
     'utf8'
   )
 

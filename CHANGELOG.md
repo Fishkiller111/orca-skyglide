@@ -5,6 +5,36 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ---
 
+## [0.9.1] — 2026-12-25
+
+Core architecture performance, execution evidence reliability, and Chinese browser workflow fixes across `skyglide-daemon`, `SkyGlide Overlay.app`, `SkyGlide.app` (build 92), and the Orca plugin (`v0.9.1`).
+
+### Fixed & Improved
+- **Evidence-Separated Task Status & Failure Reason Retention (`daemon/src/engine/evidence.rs`, `executor.rs`, `control/mod.rs`)**:
+  - Decouples LLM completion markers from verified UI execution evidence (`verified`, `executed`, `filled`, `unverified`, `failed`); zero-hit plans and unconfirmed `until` goals no longer return false successes.
+  - Preserves explicit `reason` strings across run history, workflow history, standalone client, overlay, and plugin panel.
+- **Fresh AX Re-Reads, Exact Browser Window Matching & Bounded Readback (`daemon/src/platform/macos_ax.rs`, `frame_cache.rs`, `executor.rs`)**:
+  - Invalidates stale frame/vision/text caches on refresh, wait, and mutating steps, and resolves browser windows strictly by system window number (`AXWindowNumber` / `_AXUIElementGetWindow`) without cross-window fallback on identical titles/bounds.
+  - Adds bounded post-fill AX readback verification so slow Chrome accessibility updates are re-read rather than blindly re-typed.
+- **Session-Scoped Planner Reuse & Timing Breakdown (`daemon/src/engine/planner.rs`, `realtime.rs`)**:
+  - Reuses warm planner sessions per session with single-retry reconnect only before the first dispatched action (never auto-replaying already-executed batches).
+  - Records `queueMs`, `startupMs`, `inferenceMs`, `modelFirstChunkMs`, `verificationMs`, and `voiceQueueMs` telemetry, and enforces turn deadlines plus scoped stop/disconnect cleanup.
+- **Chinese Quick Paths, Readiness Detection & Douyin Comment Box Grounding (`daemon/src/engine/executor.rs`, `dsl.rs`)**:
+  - Supports natural Chinese phrasing (possessives, particles, polite prefixes) for local management/first-video/comment quick paths with post-action readiness polling.
+  - Tightens Douyin video comment box targeting (process, window, exact URL, active comment tab, unique adjacent empty field, draft continuation, and explicit-submit approval/dedup guards; rejects search/danmaku/reply boxes and unverified edits).
+- **Unified `0.9.1` (build 92) Version & Identity Enforcement (`app/`, `overlay/`, `plugin/`, `scripts/install-local.sh`)**:
+  - Aligned `daemon/Cargo.toml`, `app/Info.plist`, `overlay/Info.plist`, `plugin/package.json`, `plugin/orca-plugin.json`, and `plugin/src/bootstrap.ts` (`EXPECTED_BUNDLE_VERSION = '0.9.1'`).
+  - Verified daemon identity (`service`, `version`, `pid`) and overlay bundle version on startup; added atomic local staging via `scripts/install-local.sh`.
+
+---
+
+## [0.9.0] — 2026-12-24
+
+- Added native standalone macOS client (`SkyGlide.app`, build 91) independent of Orca (`standalone-v0.9.0`).
+- Improved echo-gate protection on Bluetooth audio devices (380 ms post-playback guard and extra confirmation frames), expanded Chinese screen-observation phrasing, and retained failure reasons across run/workflow history and Antigravity CLI session restarts.
+
+---
+
 ## [0.9.0-beta.1] — 2026-12-20
 
 Public **0.9 Beta** release consolidating every capability shipped across the internal `v1.0`–`v1.9.3` engineering series into a cohesive, privacy-audited macOS Apple Silicon release.

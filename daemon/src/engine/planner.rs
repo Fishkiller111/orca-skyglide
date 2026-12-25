@@ -31,6 +31,10 @@ pub enum PlannerError {
 
 #[derive(Debug, Clone)]
 pub enum PlannerStreamEvent {
+    Ready {
+        queued: u64,
+        startup: u64,
+    },
     FirstToken {
         elapsed_ms: u64,
     },
@@ -112,7 +116,8 @@ Rules:
 3. If a previous step failed with an error (e.g. app or element not found), self-correct using the exact error and refreshed apps/UI context instead of repeating the failing command.
 4. End every burst with `refresh` (to re-observe updated UI), `vision` (if AX tree lacks visual canvas targets), or `done \"<summary>\"` when the goal is achieved.
 5. Never interact with secure password fields.
-6. NEVER call any tools or explain your reasoning; emit ONLY valid DSL lines immediately.";
+6. For comments use a uniquely labelled comment editor and fill. Never use guessed coordinates, raw typing, or shortcuts. For a draft return only its text in done. Never report posting without a visible receipt.
+7. NEVER call any tools or explain your reasoning; emit ONLY valid DSL lines immediately.";
 
 const AGY_SETTINGS_DENY_TOOLS: &str = r#"{"toolPermission":"strict","permissions":{"deny":["*"]}}"#;
 
@@ -382,6 +387,7 @@ impl AgyStreamSession {
             g = self.inner.lock() => g,
         };
 
+        let queued = started.elapsed().as_millis() as u64;
         let reusable = guard.as_mut().is_some_and(|proc| {
             proc.binary_path == binary_path
                 && proc.model == model
@@ -433,6 +439,16 @@ impl AgyStreamSession {
             }
         }
 
+        if tx
+            .send(PlannerStreamEvent::Ready {
+                queued,
+                startup: (started.elapsed().as_millis() as u64).saturating_sub(queued),
+            })
+            .await
+            .is_err()
+        {
+            return Err(PlannerError::Cancelled);
+        }
         let proc = guard.as_mut().expect("warm process present");
         let is_first_turn = proc.turns_used == 0;
         let current_pid = proc.pid;
@@ -508,6 +524,9 @@ impl AgyStreamSession {
             line_buf.clear();
             let read_res = tokio::select! {
                 _ = cancel.cancelled() => {
+                    break TurnOutcome::Cancelled;
+                }
+                _ = self.shutdown_cancel.cancelled() => {
                     break TurnOutcome::Cancelled;
                 }
                 _ = tokio::time::sleep_until(effective_deadline) => {
@@ -964,6 +983,7 @@ fn build_agy_turn_prompt(ctx: &PlannerRequestContext, include_full_system_rules:
 pub struct StreamingPlanner {
     client: reqwest::Client,
     pub agy_session: AgyStreamSession,
+    sessions: std::sync::Mutex<std::collections::HashMap<String, AgyStreamSession>>,
 }
 
 impl Default for StreamingPlanner {
@@ -981,6 +1001,52 @@ impl StreamingPlanner {
         Self {
             client,
             agy_session: AgyStreamSession::new(),
+            sessions: Default::default(),
+        }
+    }
+
+    /// A conversation is never shared across agents. Evict only idle workers.
+    pub fn session_for(&self, id: &str) -> AgyStreamSession {
+        if id == "default" {
+            return self.agy_session.clone();
+        }
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = sessions.get(id) {
+            return s.clone();
+        }
+        if sessions.len() >= 8 {
+            let victim = sessions
+                .iter()
+                .find(|(_, s)| Arc::strong_count(&s.inner) == 1)
+                .map(|(k, _)| k.clone());
+            if let Some(key) = victim {
+                sessions.remove(&key);
+            } else {
+                return AgyStreamSession::new();
+            }
+        }
+        sessions.entry(id.into()).or_default().clone()
+    }
+
+    pub fn release_session(&self, id: &str) {
+        if let Some(s) = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id)
+        {
+            s.cancel_shutdown();
+        }
+    }
+
+    pub fn shutdown_sessions(&self) {
+        for (_, s) in self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain()
+        {
+            s.cancel_shutdown();
         }
     }
 
@@ -988,6 +1054,7 @@ impl StreamingPlanner {
     /// and yields parsed DSL commands immediately upon each newline (`\n`).
     pub fn start_stream(
         &self,
+        session_id: &str,
         cfg: &PlannerConfig,
         resolved: &ResolvedPlannerBackend,
         ctx: PlannerRequestContext,
@@ -1049,7 +1116,7 @@ impl StreamingPlanner {
                     ));
                 }
                 let (tx, rx) = mpsc::channel(64);
-                let session = self.agy_session.clone();
+                let session = self.session_for(session_id);
                 let model = resolved.effective_model.clone();
                 let max_warm_turns = cfg.max_warm_turns;
                 let idle_timeout = Duration::from_secs(cfg.warm_idle_timeout_secs.max(60));
@@ -1181,6 +1248,12 @@ async fn run_oneshot_cli_stream(
         .stdout
         .take()
         .ok_or_else(|| PlannerError::Transport("failed capturing CLI stdout".to_string()))?;
+    let _ = tx
+        .send(PlannerStreamEvent::Ready {
+            queued: 0,
+            startup: started.elapsed().as_millis() as u64,
+        })
+        .await;
     let mut reader = BufReader::new(stdout);
     let mut line_decoder = StreamingLineDecoder::new();
     let mut saw_first_token = false;

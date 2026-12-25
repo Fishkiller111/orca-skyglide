@@ -1,3 +1,4 @@
+use super::evidence::{self, Binding, Goal, current_target, editor, managed, panel_open};
 use crate::config::{
     ExecutionMode, PlannerProvider, PlannerRuntimeStatus, PublicConfigView, RuntimeConfig,
     SharedConfig, WarmSessionState,
@@ -60,10 +61,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Mutex, RwLock, broadcast, oneshot};
 use tokio_util::sync::CancellationToken;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct RunTelemetry {
     pub observe_ms: u64,
+    pub queue_ms: u64,
+    /// Waiting for a preceding voice turn, before this run's total_ms clock.
+    pub voice_queue_ms: u64,
+    pub verification_ms: u64,
+    pub model_first_chunk_ms: Vec<u64>,
+    pub startup_ms: u64,
+    pub inference_ms: u64,
+    pub first_action_ms: Option<u64>,
+    pub completion: Option<String>,
     pub first_token_ms: Option<u64>,
     pub first_input_ms: Option<u64>,
     pub dispatch_ms: u64,
@@ -471,11 +481,14 @@ pub struct ApplyResult {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskParams {
+    #[serde(skip)]
+    pub voice_queue_ms: u64,
     #[serde(flatten)]
     pub selector: TargetSelector,
     #[serde(default, alias = "lane")]
     pub session: Option<String>,
     pub goal: String,
+    pub until: Option<String>,
     pub mode: Option<ExecutionMode>,
     #[serde(default)]
     pub allow_risky: bool,
@@ -694,6 +707,119 @@ struct PendingApprovalSlot {
     responder: oneshot::Sender<ApprovalDecision>,
 }
 
+// A dropped HTTP/voice future never reaches the normal epilogue. Keep the
+// registry alive just long enough to archive it, even during a bridge abort.
+type Progress = Arc<std::sync::Mutex<HashMap<String, Vec<StepOutcome>>>>;
+pub(crate) struct LaneLease {
+    progress: Progress,
+    token: CancellationToken,
+    summary: ActiveRunSummary,
+    lanes: Arc<LaneManager>,
+    active: Arc<Mutex<Option<ActiveRunHandle>>>,
+    approval: Arc<Mutex<Option<PendingApprovalSlot>>>,
+    history: Arc<RwLock<VecDeque<RunRecord>>>,
+    events: broadcast::Sender<EngineEvent>,
+}
+impl Drop for LaneLease {
+    fn drop(&mut self) {
+        let Some(steps) = self
+            .progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.summary.run_id)
+        else {
+            return;
+        };
+        self.token.cancel();
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let (lanes, active, approval, history, events, summary) = (
+            self.lanes.clone(),
+            self.active.clone(),
+            self.approval.clone(),
+            self.history.clone(),
+            self.events.clone(),
+            self.summary.clone(),
+        );
+        rt.spawn(async move {
+            if !lanes.unregister_lane(&summary.run_id).await {
+                return;
+            }
+            let mut handle = active.lock().await;
+            if handle
+                .as_ref()
+                .is_some_and(|h| h.summary.run_id == summary.run_id)
+            {
+                *handle = None
+            }
+            drop(handle);
+            let mut slot = approval.lock().await;
+            if slot
+                .as_ref()
+                .is_some_and(|s| s.info.run_id == summary.run_id)
+            {
+                *slot = None
+            }
+            drop(slot);
+            let finished_at_ms = now_ms();
+            let record = RunRecord {
+                run_id: summary.run_id,
+                op: summary.op,
+                mode: summary.mode,
+                goal: summary.goal,
+                app: None,
+                status: "aborted".into(),
+                reason: Some("interrupted, disconnected or failed before completion".into()),
+                started_at_ms: summary.started_at_ms,
+                finished_at_ms,
+                telemetry: RunTelemetry {
+                    steps_dispatched: steps.iter().filter(|s| s.status == "ok").count(),
+                    dispatch_ms: steps.iter().map(|s| s.elapsed_ms).sum(),
+                    total_ms: finished_at_ms.saturating_sub(summary.started_at_ms),
+                    ..Default::default()
+                },
+                steps,
+            };
+            let mut h = history.write().await;
+            if h.len() >= 50 {
+                h.pop_front();
+            }
+            h.push_back(record.clone());
+            let _ = events.send(EngineEvent::RunFinished { record });
+        });
+    }
+}
+
+struct TaskGate<'a> {
+    selector: &'a TargetSelector,
+    options: &'a ObserveOptions,
+    mode: ExecutionMode,
+    safety: &'a crate::config::SafetyConfig,
+    allow_risky: bool,
+    session: &'a str,
+    run_id: &'a str,
+    cancel: &'a CancellationToken,
+    goal: Goal,
+    initial: &'a Binding,
+    started: Instant,
+}
+#[derive(Default)]
+struct ActionEvidence {
+    reads: usize,
+    first_action_ms: Option<u64>,
+    filled: Option<String>,
+    sent: bool,
+    receipt_before: bool,
+    miss: bool,
+}
+
+struct PendingComment {
+    binding: Binding,
+    at: Instant,
+    text: Option<String>,
+}
+
 pub struct SkyGlideEngine {
     pub driver: Arc<dyn PlatformDriver>,
     pub config: SharedConfig,
@@ -702,14 +828,19 @@ pub struct SkyGlideEngine {
     pub voice_bridge: Arc<VoiceBridge>,
     pub orca_bridge: OrcaBridge,
     pub events_tx: broadcast::Sender<EngineEvent>,
-    pub lanes: LaneManager,
+    pub lanes: Arc<LaneManager>,
     started_at: Instant,
-    active_run: Mutex<Option<ActiveRunHandle>>,
-    pending_approval: Mutex<Option<PendingApprovalSlot>>,
+    active_run: Arc<Mutex<Option<ActiveRunHandle>>>,
+    pending_approval: Arc<Mutex<Option<PendingApprovalSlot>>>,
     voice_session: RwLock<VoiceSessionState>,
     last_handoff: RwLock<Option<AgentHandoffSummary>>,
     sse_subscribers: Arc<AtomicUsize>,
-    history: RwLock<VecDeque<RunRecord>>,
+    history: Arc<RwLock<VecDeque<RunRecord>>>,
+    progress: Progress,
+    pending_comments: Mutex<HashMap<String, PendingComment>>,
+    drafts: Mutex<HashMap<String, (Binding, String)>>,
+    task_bindings: Mutex<HashMap<String, Binding>>,
+    sent_comments: Mutex<std::collections::HashSet<String>>,
     last_submit_guard: Mutex<HashMap<(u32, String), String>>,
     recent_tables: RwLock<HashMap<u32, Vec<ExtractedTable>>>,
     recent_som_marks: RwLock<HashMap<u32, (u64, Vec<SomMark>)>>,
@@ -757,14 +888,19 @@ impl SkyGlideEngine {
             voice_bridge: Arc::new(VoiceBridge::new()),
             orca_bridge: OrcaBridge::default(),
             events_tx,
-            lanes: LaneManager::new(),
+            lanes: Arc::new(LaneManager::new()),
             started_at: Instant::now(),
-            active_run: Mutex::new(None),
-            pending_approval: Mutex::new(None),
+            active_run: Arc::new(Mutex::new(None)),
+            pending_approval: Arc::new(Mutex::new(None)),
             voice_session: RwLock::new(VoiceSessionState::default()),
             last_handoff: RwLock::new(None),
             sse_subscribers: Arc::new(AtomicUsize::new(0)),
-            history: RwLock::new(VecDeque::with_capacity(64)),
+            history: Arc::new(RwLock::new(VecDeque::with_capacity(64))),
+            progress: Default::default(),
+            pending_comments: Default::default(),
+            drafts: Default::default(),
+            task_bindings: Mutex::new(HashMap::new()),
+            sent_comments: Mutex::new(Default::default()),
             last_submit_guard: Mutex::new(HashMap::new()),
             recent_tables: RwLock::new(HashMap::new()),
             recent_som_marks: RwLock::new(HashMap::new()),
@@ -788,6 +924,7 @@ impl SkyGlideEngine {
 
     pub fn request_shutdown(&self) {
         self.shutdown_token.cancel();
+        self.planner.shutdown_sessions();
         self.planner.agy_session.cancel_shutdown();
     }
 
@@ -2076,7 +2213,9 @@ impl SkyGlideEngine {
                 })?;
 
             if cached_frame.pid != snap.app.pid
-                && !cached_frame.app_name.eq_ignore_ascii_case(&snap.app.name)
+                || cached_frame.window_id != snap.window.window_id
+                || cached_frame.session != session
+                || cached_frame.url != snap.url
             {
                 return Err(PlatformError::ElementNotFound(format!(
                     "frame {frame_id} belongs to `{}` (not `{}`); re-observe before clicking",
@@ -2094,23 +2233,24 @@ impl SkyGlideEngine {
             let live_match = if !cached_node.is_ocr {
                 snap.elements
                     .iter()
-                    .find(|e| e.path == cached_node.path && e.role == cached_node.role)
-                    .or_else(|| {
-                        if cached_node.label.is_empty() {
-                            None
-                        } else {
-                            snap.elements.iter().find(|e| {
-                                e.role == cached_node.role
-                                    && e.label.eq_ignore_ascii_case(&cached_node.label)
-                            })
-                        }
+                    .find(|e| {
+                        e.path == cached_node.path
+                            && e.role == cached_node.role
+                            && e.label == cached_node.label
                     })
                     .cloned()
             } else {
                 None
             };
 
-            let mut elem = live_match.unwrap_or_else(|| cached_node.to_indexed_element());
+            let mut elem = if cached_node.is_ocr && snap.window.bounds == cached_frame.window_bounds
+            {
+                cached_node.to_indexed_element()
+            } else {
+                live_match.ok_or_else(|| {
+                    PlatformError::ElementNotFound("stale frame node; observe again".into())
+                })?
+            };
             if let Some(b) = elem.bounds {
                 let safe_b = Self::clamp_bounds_inside_window(b, snap.window.bounds);
                 elem.bounds = Some(safe_b);
@@ -2851,8 +2991,8 @@ impl SkyGlideEngine {
         let norm_session = normalize_session_id(params.session.as_deref());
         let want_new_window = params.new_window.unwrap_or(false);
         let is_nested = nested.is_some();
-        let (run_id, cancel) = if let Some((rid, tok)) = nested {
-            (rid, tok)
+        let (run_id, cancel, _lease) = if let Some((rid, tok)) = nested {
+            (rid, tok, None)
         } else {
             let rid = format!("run_{}", &uuid::Uuid::new_v4().to_string()[..8]);
             let tok = self
@@ -2870,7 +3010,7 @@ impl SkyGlideEngine {
                     None,
                 )
                 .await;
-            (rid, tok)
+            (rid, tok.0, Some(tok.1))
         };
 
         if !is_nested {
@@ -3010,6 +3150,7 @@ impl SkyGlideEngine {
                 planner_rounds: 0,
                 vision_upgrades: 0,
                 local_fast_path: false,
+                ..Default::default()
             };
             return Ok((
                 LaunchResult {
@@ -3416,6 +3557,7 @@ impl SkyGlideEngine {
             planner_rounds: 0,
             vision_upgrades: 0,
             local_fast_path: true,
+            ..Default::default()
         };
 
         if !is_nested {
@@ -3502,7 +3644,7 @@ impl SkyGlideEngine {
         }
 
         let run_id = format!("run_{}", &uuid::Uuid::new_v4().to_string()[..8]);
-        let cancel = self
+        let (cancel, _lease) = self
             .begin_lane_run(
                 ActiveRunSummary {
                     run_id: run_id.clone(),
@@ -3678,6 +3820,7 @@ impl SkyGlideEngine {
                 planner_rounds: 0,
                 vision_upgrades: 0,
                 local_fast_path: true,
+                ..Default::default()
             };
             self.finish_active_run(RunRecord {
                 run_id: run_id.clone(),
@@ -4165,6 +4308,7 @@ impl SkyGlideEngine {
                         &mut takeover,
                         &run_id,
                         &cancel,
+                        None,
                     )
                     .await
                 }
@@ -4414,6 +4558,7 @@ impl SkyGlideEngine {
             planner_rounds: 0,
             vision_upgrades: 0,
             local_fast_path: true,
+            ..Default::default()
         };
         let record = RunRecord {
             run_id: run_id.clone(),
@@ -4491,8 +4636,8 @@ impl SkyGlideEngine {
         let mode = params.mode.unwrap_or(cfg_snapshot.safety.default_mode);
         let norm_session = normalize_session_id(params.session.as_deref());
         let is_nested = nested.is_some();
-        let (run_id, cancel) = if let Some((rid, tok)) = nested {
-            (rid, tok)
+        let (run_id, cancel, _lease) = if let Some((rid, tok)) = nested {
+            (rid, tok, None)
         } else {
             let rid = format!("run_{}", &uuid::Uuid::new_v4().to_string()[..8]);
             let tok = self
@@ -4510,7 +4655,7 @@ impl SkyGlideEngine {
                     params.selector.window_id,
                 )
                 .await;
-            (rid, tok)
+            (rid, tok.0, Some(tok.1))
         };
 
         let front_before = if mode == ExecutionMode::Background {
@@ -4710,6 +4855,7 @@ impl SkyGlideEngine {
                     &mut takeover,
                     &run_id,
                     &cancel,
+                    None,
                 )
                 .await;
             let step_elapsed = step_t0.elapsed().as_millis() as u64;
@@ -4941,6 +5087,7 @@ impl SkyGlideEngine {
             planner_rounds: 0,
             vision_upgrades: 0,
             local_fast_path: true,
+            ..Default::default()
         };
         if !is_nested {
             let record = RunRecord {
@@ -5059,6 +5206,147 @@ impl SkyGlideEngine {
         }
     }
 
+    pub(crate) async fn warm_voice_session(&self, id: &str) {
+        let cfg = self.config.read().await.clone();
+        if !cfg.planner.auto_prewarm {
+            return;
+        }
+        let backend = self.resolve_planner_for_task(&cfg).await;
+        if backend.provider == PlannerProvider::AntigravityCli
+            && backend.ready
+            && let Some(bin) = backend.binary_path
+        {
+            self.planner
+                .session_for(id)
+                .prewarm_in_background(bin, backend.effective_model, false);
+        }
+    }
+
+    pub(crate) async fn release_voice_session(&self, id: &str) {
+        self.task_bindings.lock().await.remove(id);
+        self.drafts.lock().await.remove(id);
+        self.pending_comments.lock().await.remove(id);
+        self.planner.release_session(id);
+    }
+
+    async fn invalidate_task_frame(&self, s: &Snapshot, session: &str) {
+        let id = s.window.window_id;
+        self.invalidate_ocr_cache_for_window(id).await;
+        self.recent_ocr_matches.write().await.remove(&id);
+        self.recent_som_marks.write().await.remove(&id);
+        self.frame_cache
+            .write()
+            .await
+            .invalidate_window(session, s.app.pid, id);
+    }
+    /// The local and streaming paths must cross exactly the same dispatch gate.
+    async fn checked_task_step(
+        &self,
+        gate: &TaskGate<'_>,
+        proof: &mut ActionEvidence,
+        command: &DslCommand,
+        index: usize,
+        snap: &Snapshot,
+        takeover: &mut HumanTakeoverGuard,
+    ) -> StepOutcome {
+        let refuse = |code: &str| StepOutcome {
+            index,
+            verb: command.verb_name().into(),
+            target: String::new(),
+            status: code.into(),
+            detail: Some(format!("Task guard: {code}")),
+            elapsed_ms: 0,
+            route: None,
+            background_unavailable: None,
+            hint: None,
+        };
+        let mut reservation = None;
+        let mut checked_element = None;
+        if gate.cancel.is_cancelled() {
+            return refuse("aborted");
+        }
+        if gate.mode != ExecutionMode::Preview && command.mutates_ui() {
+            let Ok(raw) = self
+                .driver
+                .observe_tree(gate.selector, gate.options.clone())
+                .await
+            else {
+                return refuse("target-changed");
+            };
+            let live = Snapshot::from_raw(&raw, None);
+            proof.reads += 1;
+            if !current_target(command, snap, &live)
+                || (gate.goal.comment() && Binding::of(&live) != *gate.initial)
+            {
+                return refuse("target-changed");
+            }
+            if !gate.goal.permits(command, &live) {
+                return refuse("target-unverified");
+            }
+            if let DslCommand::Invoke { target }
+            | DslCommand::Set { target, .. }
+            | DslCommand::Fill { target, .. } = command
+            {
+                checked_element = live.find_by_label_or_id(target).cloned();
+            }
+            if gate.goal == Goal::Send
+                && matches!(command, DslCommand::Invoke { .. })
+                && let Some(field) = editor(&live)
+            {
+                let Some(value) = proof.filled.as_ref() else {
+                    return refuse("unverified-write");
+                };
+                if field.value.as_ref() != Some(value) {
+                    return refuse("unverified-write");
+                }
+                proof.receipt_before = live
+                    .elements
+                    .iter()
+                    .any(|e| e.role == "AXStaticText" && e.label == *value);
+                let key = blake3::hash(format!("{}\0{}", gate.initial.url, value).as_bytes())
+                    .to_hex()
+                    .to_string();
+                if proof.sent || !self.sent_comments.lock().await.insert(key.clone()) {
+                    return refuse("duplicate-blocked");
+                }
+                reservation = Some(key);
+            }
+        }
+        // Dropping the dispatch future cuts off waits and approval continuations.
+        let result = tokio::select! {
+            biased;
+            _=gate.cancel.cancelled()=>return refuse("aborted"),
+            result=self.execute_single_command_in_run_for_session(gate.session,index,command,snap,gate.mode,gate.safety,gate.allow_risky,takeover,gate.run_id,gate.cancel,checked_element)=>result
+        };
+        if let Some(key) = reservation {
+            if matches!(
+                result.status.as_str(),
+                "approval_denied" | "approval_timeout" | "risky-action-blocked" | "target-changed"
+            ) {
+                self.sent_comments.lock().await.remove(&key);
+            } else {
+                proof.sent = result.status == "ok";
+            }
+        }
+        if result.status == "ok" {
+            if command.mutates_ui() {
+                proof
+                    .first_action_ms
+                    .get_or_insert(gate.started.elapsed().as_millis() as u64);
+            }
+            if let DslCommand::Fill { value, .. } | DslCommand::Set { value, .. } = command {
+                proof.filled = Some(value.clone())
+            }
+            if matches!(command, DslCommand::Find { .. }) {
+                proof.miss = result
+                    .detail
+                    .as_deref()
+                    .is_none_or(|d| d.starts_with("found 0 "));
+            }
+        }
+        result
+    }
+
     pub async fn run_task(&self, params: TaskParams) -> Result<TaskResult, PlatformError> {
         let (res, _) = self.run_task_impl(params, None).await?;
         Ok(res)
@@ -5089,8 +5377,8 @@ impl SkyGlideEngine {
             .unwrap_or(cfg_snapshot.planner.max_rounds)
             .clamp(1, 12);
         let is_nested = nested.is_some();
-        let (run_id, run_cancel) = if let Some((rid, tok)) = nested {
-            (rid, tok)
+        let (run_id, run_cancel, _lease) = if let Some((rid, tok)) = nested {
+            (rid, tok, None)
         } else {
             let rid = format!("run_{}", &uuid::Uuid::new_v4().to_string()[..8]);
             let tok = self
@@ -5108,10 +5396,45 @@ impl SkyGlideEngine {
                     params.selector.window_id,
                 )
                 .await;
-            (rid, tok)
+            (rid, tok.0, Some(tok.1))
         };
 
-        let local_shortcut = try_parse_local_shortcut(&params.goal);
+        let mut goal = Goal::parse(&params.goal);
+        // A nudge can only continue this session's pending comment. Never replay
+        // a send or expose an underspecified "continue" to the general planner.
+        let mut pending = None;
+        if mode != ExecutionMode::Preview {
+            let last = self.pending_comments.lock().await.remove(&norm_session);
+            if goal == Goal::Continue {
+                pending = last.filter(|p| p.at.elapsed() < Duration::from_secs(120));
+                if pending.is_none()
+                    && matches!(
+                        params.goal.trim(),
+                        "写上去" | "填进去" | "写进去" | "填入草稿"
+                    )
+                    && let Some((binding, text)) = self.drafts.lock().await.get(&norm_session)
+                {
+                    pending = Some(PendingComment {
+                        binding: binding.clone(),
+                        at: Instant::now(),
+                        text: Some(text.clone()),
+                    });
+                }
+                if pending.is_some() {
+                    goal = Goal::Fill;
+                }
+            }
+        }
+        let required = params
+            .until
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let mut local_shortcut = if goal == Goal::General {
+            try_parse_local_shortcut(&params.goal)
+        } else {
+            None
+        };
         let goal_spatial_hint = extract_spatial_hint(&params.goal);
         let mut escalated_from_layer0 = false;
         let mut layer0_escalation_notes: Vec<String> = Vec::new();
@@ -5121,7 +5444,8 @@ impl SkyGlideEngine {
         // Layer 0 launch shortcut: strictly a high-confidence speculative accelerator!
         // It ONLY short-circuits when a real Dock/running/installed app is verified;
         // otherwise it escalates cleanly to Layer 1 planner with full Dock/Apps context.
-        if let Some(ref local_cmds) = local_shortcut
+        if required.is_none()
+            && let Some(ref local_cmds) = local_shortcut
             && let Some(DslCommand::Launch { app: launch_app }) = local_cmds.first()
             && local_cmds
                 .iter()
@@ -5317,7 +5641,7 @@ impl SkyGlideEngine {
         }
 
         let obs_t0 = Instant::now();
-        let obs_opts = ObserveOptions {
+        let mut obs_opts = ObserveOptions {
             max_nodes: cfg_snapshot.default_max_nodes,
             max_depth: 18,
             include_menus: params.include_menus,
@@ -5343,9 +5667,163 @@ impl SkyGlideEngine {
             Err(err) => return Err(err),
         };
         let mut snap = Snapshot::from_raw(&raw0, None);
-        let observe_ms = obs_t0.elapsed().as_millis() as u64;
         let mut reads = 1usize;
-
+        let initial = Binding::of(&snap);
+        let douyin = initial.douyin();
+        let navigation = matches!(goal, Goal::Manage | Goal::Video);
+        let protected = douyin && (navigation || (goal.comment() && goal != Goal::Draft));
+        let mut observe_ms = obs_t0.elapsed().as_millis() as u64;
+        self.lanes
+            .update_lane(
+                &run_id,
+                Some(snap.app.name.clone()),
+                Some(initial.pid),
+                Some(initial.window),
+                None,
+            )
+            .await;
+        let lock_start = Instant::now();
+        let _window = if !is_nested && mode == ExecutionMode::Background && initial.window != 0 {
+            Some(tokio::select! {
+                _=run_cancel.cancelled()=>return Err(PlatformError::ActionFailed("cancelled while waiting for window".into())),
+                guard=self.lanes.acquire_window_lock(initial.pid,initial.window)=>guard
+            })
+        } else {
+            None
+        };
+        let mut queue_ms = lock_start.elapsed().as_millis() as u64;
+        if protected {
+            // The creator menu and the search box render before the actual rows.
+            // A consecutive task may also catch a partially mounted video overlay.
+            // Wait for evidence only, within this lane and with no action retries.
+            obs_opts.query = Some(
+                if navigation {
+                    evidence::MANAGE_QUERY
+                } else {
+                    evidence::COMMENT_QUERY
+                }
+                .to_owned(),
+            );
+            let started = Instant::now();
+            loop {
+                let raw = tokio::select! {
+                    _=run_cancel.cancelled()=>break,
+                    result=self.driver.observe_tree(&effective_selector,obs_opts.clone())=>result?,
+                };
+                snap = Snapshot::from_raw(&raw, None);
+                reads += 1;
+                let mounting = match goal {
+                    Goal::Video => initial.creator() && !managed(&snap),
+                    Goal::Panel | Goal::Fill => {
+                        initial.video()
+                            && (snap.truncated || Goal::Panel.shortcut("", &snap).is_none())
+                    }
+                    _ => false,
+                };
+                if !mounting
+                    || Binding::of(&snap) != initial
+                    || snap.has_modal_dialog
+                    || started.elapsed() >= Duration::from_millis(1800)
+                {
+                    break;
+                }
+                tokio::select! {
+                    _=run_cancel.cancelled()=>break,
+                    _=tokio::time::sleep(Duration::from_millis(65))=>{}
+                }
+            }
+            observe_ms += started.elapsed().as_millis() as u64;
+        }
+        let mut startup_ms = 0;
+        let mut inference_ms = 0;
+        let mut model_first_chunk_ms = Vec::new();
+        let mut verification_ms = 0;
+        let mut proof = ActionEvidence::default();
+        let gate = TaskGate {
+            selector: &effective_selector,
+            options: &obs_opts,
+            mode,
+            safety: &cfg_snapshot.safety,
+            allow_risky: params.allow_risky,
+            session: &norm_session,
+            run_id: &run_id,
+            cancel: &run_cancel,
+            goal,
+            initial: &initial,
+            started: total_t0,
+        };
+        let mut completed = false;
+        let mut recovered = false;
+        if goal != Goal::General {
+            local_shortcut = goal.shortcut(&params.goal, &snap);
+        }
+        let mut blocked = None;
+        let mut requested_text = None;
+        if goal == Goal::Fill {
+            requested_text = evidence::literal(&params.goal)
+                .map(str::to_owned)
+                .or_else(|| pending.as_ref().and_then(|p| p.text.clone()));
+            if matches!(
+                params.goal.trim(),
+                "直接帮我在首评中写上去"
+                    | "填入首评草稿"
+                    | "写入评论框"
+                    | "写上去"
+                    | "填进去"
+                    | "写进去"
+                    | "填入草稿"
+            ) && let Some((binding, text)) = self.drafts.lock().await.get(&norm_session)
+                && *binding == initial
+            {
+                requested_text = Some(text.clone());
+            }
+            if (params.goal.contains("地址") || params.goal.contains("链接"))
+                && evidence::literal(&params.goal).is_none()
+            {
+                requested_text = evidence::project_link(&params.goal);
+            }
+            if let (Some(text), Some(e)) = (&requested_text, editor(&snap)) {
+                local_shortcut = Some(vec![DslCommand::Fill {
+                    target: format!("#{}", e.id),
+                    value: text.clone(),
+                }]);
+            } else if protected || pending.is_some() {
+                local_shortcut = evidence::reveal(&snap)
+                    .map(|cmd| vec![cmd])
+                    .or_else(|| Goal::Panel.shortcut(&params.goal, &snap));
+            }
+        }
+        if goal.comment() && mode != ExecutionMode::Preview {
+            let mut bindings = self.task_bindings.lock().await;
+            if goal == Goal::Continue
+                || pending.as_ref().is_some_and(|p| p.binding != initial)
+                || bindings.get(&norm_session).is_some_and(|b| *b != initial)
+                || (douyin && !initial.video())
+            {
+                proof.miss = true;
+            } else {
+                bindings
+                    .entry(norm_session.clone())
+                    .or_insert_with(|| initial.clone());
+            }
+        }
+        if protected && Binding::of(&snap) != initial {
+            proof.miss = true;
+        }
+        if proof.miss
+            || (protected && goal != Goal::Send && local_shortcut.is_none())
+            || goal == Goal::Continue
+            || (goal == Goal::Manage && local_shortcut.is_none())
+        {
+            local_shortcut = Some(vec![]);
+            blocked = Some(if goal == Goal::Continue {
+                "没有可继续的评论任务，请明确目标视频和操作"
+            } else if navigation {
+                "尚未找到可确认的内容管理菜单或首个作品预览"
+            } else {
+                "未找到唯一的评论入口或编辑框，未填写或发送"
+            });
+        }
         if !is_nested {
             let _ = self.events_tx.send(EngineEvent::RunStarted {
                 run_id: run_id.clone(),
@@ -5408,6 +5886,22 @@ impl SkyGlideEngine {
         }
         .to_string();
         let mut final_reason: Option<String> = None;
+        if let Some(reason) = blocked {
+            final_status = if proof.miss && goal != Goal::Continue {
+                "target-changed"
+            } else {
+                "target-unverified"
+            }
+            .into();
+            final_reason = Some(
+                if final_status == "target-changed" {
+                    "窗口或视频已改变，已停止操作"
+                } else {
+                    reason
+                }
+                .into(),
+            );
+        }
         let mut active_planner_provider: Option<String> = None;
         let mut vision_note: Option<String> = None;
 
@@ -5416,7 +5910,9 @@ impl SkyGlideEngine {
         // and Layer 1 planner is ready, silently discard the miss and escalate to Layer 1!
         if !escalated_from_layer0 && let Some(local_cmds) = local_shortcut.as_ref() {
             local_fast_path = true;
-            for cmd in local_cmds {
+            completed = true;
+            let mut commands = VecDeque::from(local_cmds.clone());
+            while let Some(ref cmd) = commands.pop_front() {
                 if let DslCommand::Done { summary } = cmd {
                     final_summary = summary.clone();
                     break;
@@ -5467,6 +5963,7 @@ impl SkyGlideEngine {
                     cached_resolved_planner = Some(resolved);
                     if planner_ready {
                         local_fast_path = false;
+                        completed = false;
                         escalated_from_layer0 = true;
                         force_apps_context = true;
                         let reason = format!(
@@ -5487,22 +5984,17 @@ impl SkyGlideEngine {
                 let idx = steps_out.len();
                 let t_step = Instant::now();
                 let outcome = self
-                    .execute_single_command_in_run(
-                        idx,
-                        cmd,
-                        &snap,
-                        mode,
-                        &cfg_snapshot.safety,
-                        params.allow_risky,
-                        &mut takeover,
-                        &run_id,
-                        &run_cancel,
-                    )
+                    .checked_task_step(&gate, &mut proof, cmd, idx, &snap, &mut takeover)
                     .await;
                 let elapsed = t_step.elapsed().as_millis() as u64;
 
                 let bad = !matches!(outcome.status.as_str(), "ok" | "preview");
-                if bad && !is_safety_or_control_status(&outcome.status) {
+                if bad
+                    && goal == Goal::General
+                    && outcome.status == "error"
+                    && !matches!(cmd, DslCommand::Find { .. })
+                    && !is_safety_or_control_status(&outcome.status)
+                {
                     let resolved = match cached_resolved_planner.take() {
                         Some(r) => r,
                         None => self.resolve_planner_for_task(&cfg_snapshot).await,
@@ -5557,20 +6049,110 @@ impl SkyGlideEngine {
                     break;
                 }
                 if mode != ExecutionMode::Preview && cmd.mutates_ui() {
-                    self.invalidate_ocr_cache_for_window(snap.window.window_id)
-                        .await;
-                    if let Some(w) = &watch {
-                        let _ =
-                            tokio::time::timeout(Duration::from_millis(30), w.notify.notified())
-                                .await;
-                    }
-                    if let Ok(rn) = self
-                        .driver
-                        .observe_tree(&effective_selector, obs_opts.clone())
-                        .await
-                    {
-                        snap = Snapshot::from_raw(&rn, None);
+                    let verify_start = Instant::now();
+                    self.invalidate_task_frame(&snap, &norm_session).await;
+                    let opening =
+                        matches!(cmd, DslCommand::Invoke { .. }) && (navigation || goal.comment());
+                    let revealing = matches!((cmd,evidence::reveal(&snap)),(DslCommand::Invoke{target},Some(DslCommand::Invoke{target:t})) if *target==t);
+                    let budget = if navigation { 8000 } else { 2500 };
+                    let mut stable_hint = None;
+                    loop {
+                        if run_cancel.is_cancelled() {
+                            final_status = "aborted".into();
+                            break;
+                        }
+                        if !opening && let Some(w) = &watch {
+                            let _ = tokio::time::timeout(
+                                Duration::from_millis(30),
+                                w.notify.notified(),
+                            )
+                            .await;
+                        }
+                        let Ok(rn) = self
+                            .driver
+                            .observe_tree(&effective_selector, obs_opts.clone())
+                            .await
+                        else {
+                            final_status = "observation-failed".into();
+                            break;
+                        };
+                        let next = Snapshot::from_raw(&rn, None);
                         reads += 1;
+                        let binding = Binding::of(&next);
+                        if binding.pid != initial.pid
+                            || binding.window != initial.window
+                            || (goal.comment() && binding != initial)
+                            || (goal == Goal::Manage && !binding.creator())
+                            || (douyin
+                                && goal == Goal::Video
+                                && !binding.creator()
+                                && !binding.douyin()
+                                && !binding.url.is_empty()
+                                && binding.url != "about:blank")
+                            || (next.has_modal_dialog
+                                && !snap.has_modal_dialog
+                                && goal != Goal::General)
+                        {
+                            final_status = "target-changed".into();
+                            final_reason = Some("目标窗口、网址或弹窗已变化，已停止操作".into());
+                            break;
+                        }
+                        if matches!(cmd, DslCommand::Fill { .. } | DslCommand::Set { .. }) {
+                            let mut confirmed = next;
+                            if let Some(mismatch) = self
+                                .verify_task_write(&gate, &snap, &mut confirmed, cmd, &mut reads)
+                                .await
+                            {
+                                final_status = "unverified-write".into();
+                                final_reason = Some(mismatch);
+                            }
+                            snap = confirmed;
+                            break;
+                        }
+                        // The comment tab mounts before its placeholder settles. Select
+                        // the next action only after two matching observations. Dispatch
+                        // still performs its independent live check.
+                        if goal == Goal::Fill && douyin && !revealing {
+                            stable_hint = evidence::reveal(&next).filter(|c| {
+                                current_target(c, &snap, &next)
+                                    && goal.permits(c, &snap)
+                                    && goal.permits(c, &next)
+                            });
+                        }
+                        snap = next;
+                        let ready = match goal {
+                            Goal::Manage => managed(&snap),
+                            Goal::Video => evidence::video_ready(&snap, &initial),
+                            Goal::Fill if revealing => editor(&snap).is_some(),
+                            Goal::Fill if douyin => {
+                                editor(&snap).is_some() || stable_hint.is_some()
+                            }
+                            _ => panel_open(&snap),
+                        };
+                        if !opening
+                            || ready
+                            || verify_start.elapsed() >= Duration::from_millis(budget)
+                        {
+                            break;
+                        }
+                        tokio::select! {
+                            _=run_cancel.cancelled()=>break,
+                            _=tokio::time::sleep(Duration::from_millis(65))=>{}
+                        }
+                    }
+                    verification_ms += verify_start.elapsed().as_millis() as u64;
+                    if final_status != "ok" {
+                        break;
+                    }
+                    if opening && goal == Goal::Fill {
+                        if let Some(cmd) = stable_hint {
+                            commands.push_back(cmd);
+                        } else if let (Some(text), Some(e)) = (&requested_text, editor(&snap)) {
+                            commands.push_back(DslCommand::Fill {
+                                target: format!("#{}", e.id),
+                                value: text.clone(),
+                            });
+                        }
                     }
                 }
             }
@@ -5585,8 +6167,9 @@ impl SkyGlideEngine {
             active_planner_provider = Some(resolved.provider.as_str().to_string());
 
             let mut history_summary: Vec<String> = layer0_escalation_notes;
-            let mut request_vision_next =
-                cfg_snapshot.planner.enable_vision_fallback && snap.is_ax_sparse();
+            let mut request_vision_next = cfg_snapshot.planner.enable_vision_fallback
+                && goal != Goal::Draft
+                && (snap.is_ax_sparse() || goal.comment() && editor(&snap).is_none());
             if request_vision_next {
                 vision_upgrades += 1;
                 let _ = self.events_tx.send(EngineEvent::VisionUpgrade {
@@ -5608,6 +6191,7 @@ impl SkyGlideEngine {
 
                 planner_rounds = round;
                 let start_frame = snap.frame.clone();
+                let burst_snapshot = snap.clone();
 
                 let mut window_geometry_note: Option<String> = None;
                 let screenshot_png = if request_vision_next
@@ -5626,8 +6210,24 @@ impl SkyGlideEngine {
                                     .to_string(),
                             );
                         window_geometry_note = Some(note);
+                        if self.driver.permissions().await.screen_recording_granted
+                            && let Ok((ocr, _)) = self.ocr_window_cached(&snap.window).await
+                        {
+                            let hits = observations_to_all_matches(&ocr, snap.window.bounds, 80);
+                            if !hits.is_empty() {
+                                self.recent_ocr_matches
+                                    .write()
+                                    .await
+                                    .insert(snap.window.window_id, hits.clone());
+                                snap.append_ocr_matches(&hits);
+                                vision_note =
+                                    Some("Local OCR text only; no multimodal API image".into());
+                            }
+                        }
                         None
-                    } else if let Ok(raw_png) = self.driver.capture_window_png(&snap.window).await {
+                    } else if self.driver.permissions().await.screen_recording_granted
+                        && let Ok(raw_png) = self.driver.capture_window_png(&snap.window).await
+                    {
                         match analyze_captured_png(raw_png.clone(), last_vision_sig.as_ref()) {
                             Ok(captured) => {
                                 if last_vision_sig.is_some() && !captured.diff.frame_changed {
@@ -5704,7 +6304,9 @@ impl SkyGlideEngine {
 
                 let round_cancel = run_cancel.child_token();
                 let req_ctx = PlannerRequestContext {
-                    goal: params.goal.clone(),
+                    goal: required
+                        .map(|text| format!("{} (until: {text})", params.goal))
+                        .unwrap_or_else(|| params.goal.clone()),
                     snapshot_text: snap.compact_text.clone(),
                     round,
                     max_rounds,
@@ -5717,9 +6319,12 @@ impl SkyGlideEngine {
 
                 // Reset takeover cursor baseline before waiting for LLM network latency so normal
                 // user mouse movement while waiting for the planner never false-fires before step 0.
-                takeover.reset();
+                if steps_out.is_empty() {
+                    takeover.reset();
+                }
 
                 let mut rx = match self.planner.start_stream(
+                    &norm_session,
                     &cfg_snapshot.planner,
                     &resolved,
                     req_ctx,
@@ -5734,9 +6339,19 @@ impl SkyGlideEngine {
                 };
 
                 let mut burst_done = false;
+                let deadline = tokio::time::Instant::now()
+                    + Duration::from_millis(cfg_snapshot.planner.timeout_ms);
+
+                let mut overhead = 0;
                 let mut replan_reason: Option<String> = None;
 
-                while let Some(ev) = rx.recv().await {
+                loop {
+                    let ev = tokio::select! {
+                        biased;
+                        _=run_cancel.cancelled()=>{final_status="aborted".into();round_cancel.cancel();break 'rounds},
+                        _=tokio::time::sleep_until(deadline)=>{final_status="timeout".into();round_cancel.cancel();break 'rounds},
+                        ev=rx.recv()=>match ev{Some(ev)=>ev,None=>break},
+                    };
                     if run_cancel.is_cancelled() {
                         round_cancel.cancel();
                         final_status = "aborted".to_string();
@@ -5745,16 +6360,42 @@ impl SkyGlideEngine {
                     }
 
                     match ev {
+                        PlannerStreamEvent::Ready { queued, startup } => {
+                            queue_ms += queued;
+                            startup_ms += startup;
+                            overhead = queued + startup;
+                        }
                         PlannerStreamEvent::FirstToken { elapsed_ms } => {
+                            model_first_chunk_ms.push(elapsed_ms.saturating_sub(overhead));
+                            inference_ms += elapsed_ms.saturating_sub(overhead);
                             if first_token_ms.is_none() {
                                 first_token_ms = Some(elapsed_ms);
                             }
                         }
-                        PlannerStreamEvent::ParseWarning { raw_line, error } => {
-                            history_summary
-                                .push(format!("ignored invalid line `{raw_line}`: {error}"));
+                        PlannerStreamEvent::ParseWarning { error, .. } => {
+                            round_cancel.cancel();
+                            replan_reason = Some(format!(
+                                "Invalid command: {error}. Regenerate using fresh targets."
+                            ));
+                            break;
                         }
                         PlannerStreamEvent::Error(err) => {
+                            if !recovered
+                                && steps_out.is_empty()
+                                && round < max_rounds
+                                && !run_cancel.is_cancelled()
+                                && resolved.provider == PlannerProvider::AntigravityCli
+                                && (err.contains("exited")
+                                    || err.contains("stdin")
+                                    || err.contains("stdout"))
+                            {
+                                recovered = true;
+                                replan_reason = Some(
+                                    "Planner connection lost before dispatch; reconnect once"
+                                        .into(),
+                                );
+                                break;
+                            }
                             if !round_cancel.is_cancelled() {
                                 final_status = "planner-error".to_string();
                                 final_reason = Some(err);
@@ -5769,6 +6410,7 @@ impl SkyGlideEngine {
                                 DslCommand::Done { summary } => {
                                     final_summary = summary.clone();
                                     burst_done = true;
+                                    completed = true;
                                     // Do NOT cancel round_cancel on clean `done`: dropping `rx`
                                     // allows persistent warm `agy` sessions to drain `result`
                                     // and remain warm for Turn 2+.
@@ -5807,17 +6449,25 @@ impl SkyGlideEngine {
 
                             let idx = steps_out.len();
                             let t_step = Instant::now();
+                            if command.mutates_ui()
+                                && snap.frame != burst_snapshot.frame
+                                && !current_target(&command, &burst_snapshot, &snap)
+                            {
+                                round_cancel.cancel();
+                                replan_reason = Some(
+                                    "Target changed between commands; re-resolve on fresh frame"
+                                        .into(),
+                                );
+                                break;
+                            }
                             let outcome = self
-                                .execute_single_command_in_run(
-                                    idx,
+                                .checked_task_step(
+                                    &gate,
+                                    &mut proof,
                                     &command,
+                                    idx,
                                     &snap,
-                                    mode,
-                                    &cfg_snapshot.safety,
-                                    params.allow_risky,
                                     &mut takeover,
-                                    &run_id,
-                                    &run_cancel,
                                 )
                                 .await;
                             let elapsed = t_step.elapsed().as_millis() as u64;
@@ -5849,8 +6499,18 @@ impl SkyGlideEngine {
                                 ));
                             } else {
                                 history_summary.push(format!(
-                                    "{} {} -> {}",
-                                    outcome.verb, outcome.target, outcome.status
+                                    "{} {} -> {}{}",
+                                    outcome.verb,
+                                    outcome.target,
+                                    outcome.status,
+                                    if outcome.verb == "find" {
+                                        format!(
+                                            " ({})",
+                                            outcome.detail.as_deref().unwrap_or("missing result")
+                                        )
+                                    } else {
+                                        String::new()
+                                    }
                                 ));
                             }
 
@@ -5860,13 +6520,7 @@ impl SkyGlideEngine {
                             let target_copy = outcome.target.clone();
                             steps_out.push(outcome);
 
-                            if status_copy == "secure-field-refused"
-                                || status_copy.starts_with("risky-")
-                                || status_copy == "raw-coord-requires-drive"
-                                || status_copy == "approval_denied"
-                                || status_copy == "approval_timeout"
-                                || status_copy == "aborted"
-                            {
+                            if !matches!(status_copy.as_str(), "ok" | "preview" | "error") {
                                 round_cancel.cancel();
                                 final_status = status_copy;
                                 final_reason = detail_copy;
@@ -5878,6 +6532,12 @@ impl SkyGlideEngine {
                             // refresh apps + UI snapshot, and let the next round self-correct!
                             if status_copy == "error" {
                                 if round < max_rounds && mode != ExecutionMode::Preview {
+                                    if matches!(command, DslCommand::Find { .. })
+                                        && cfg_snapshot.planner.enable_vision_fallback
+                                    {
+                                        request_vision_next = true;
+                                        vision_upgrades += 1;
+                                    }
                                     round_cancel.cancel();
                                     force_apps_context = true;
                                     if let Ok(raw_next) = self
@@ -5896,12 +6556,18 @@ impl SkyGlideEngine {
                                 } else {
                                     final_status = "error".to_string();
                                     final_reason = detail_copy;
+                                    break 'rounds;
                                 }
                             }
-
-                            if mode != ExecutionMode::Preview && command.mutates_ui() {
-                                self.invalidate_ocr_cache_for_window(snap.window.window_id)
-                                    .await;
+                            if mode != ExecutionMode::Preview
+                                && (command.mutates_ui()
+                                    || matches!(
+                                        command,
+                                        DslCommand::Wait { .. } | DslCommand::WaitFor { .. }
+                                    ))
+                            {
+                                let post_action = Instant::now();
+                                self.invalidate_task_frame(&snap, &norm_session).await;
                                 // Fast event-driven UI settle + drift/modal interrupt detection!
                                 if let Some(w) = &watch {
                                     let _ = tokio::time::timeout(
@@ -5920,19 +6586,26 @@ impl SkyGlideEngine {
                                     let diff = snap.diff(&next_snap);
                                     let window_changed =
                                         next_snap.window.window_id != snap.window.window_id;
-                                    snap = next_snap;
-
-                                    // Verify value write on fill/set
-                                    if let DslCommand::Fill { target, value }
-                                    | DslCommand::Set { target, value } = &command
-                                        && let Some(mismatch) =
-                                            self.verify_readback(&snap, target, value).await
-                                    {
+                                    let initial_url = snap.url.clone();
+                                    let mut confirmed = next_snap;
+                                    let mismatch = self
+                                        .verify_task_write(
+                                            &gate,
+                                            &snap,
+                                            &mut confirmed,
+                                            &command,
+                                            &mut reads,
+                                        )
+                                        .await;
+                                    snap = confirmed;
+                                    if let Some(detail) = mismatch {
+                                        verification_ms += post_action.elapsed().as_millis() as u64;
                                         round_cancel.cancel();
-                                        replan_reason = Some(format!("value-mismatch: {mismatch}"));
-                                        break;
+                                        final_status = "unverified-write".into();
+                                        final_reason = Some(detail);
+                                        break 'rounds;
                                     }
-
+                                    verification_ms += post_action.elapsed().as_millis() as u64;
                                     // Unexpected modal dialog or window switch mid-stream -> interrupt stream & replan immediately!
                                     if diff.modal_appeared {
                                         round_cancel.cancel();
@@ -5942,12 +6615,26 @@ impl SkyGlideEngine {
                                         );
                                         break;
                                     }
-                                    if window_changed {
+                                    if (goal.comment() && Binding::of(&snap) != initial)
+                                        || window_changed
+                                        || snap.app.pid != initial.pid
+                                    {
+                                        round_cancel.cancel();
+                                        final_status = "target-changed".into();
+                                        break 'rounds;
+                                    }
+                                    if snap.url.as_ref() != initial_url.as_ref()
+                                        && goal != Goal::Video
+                                    {
                                         round_cancel.cancel();
                                         replan_reason =
                                             Some("target window changed mid-stream".to_string());
                                         break;
                                     }
+                                } else {
+                                    round_cancel.cancel();
+                                    final_status = "observation-failed".into();
+                                    break 'rounds;
                                 }
                             }
                         }
@@ -5958,6 +6645,32 @@ impl SkyGlideEngine {
                     break;
                 }
 
+                if !burst_done && mode != ExecutionMode::Preview {
+                    self.invalidate_task_frame(&snap, &norm_session).await;
+                    match self
+                        .driver
+                        .observe_tree(&effective_selector, obs_opts.clone())
+                        .await
+                    {
+                        Ok(raw) => {
+                            let fresh = Snapshot::from_raw(&raw, None);
+                            reads += 1;
+                            if fresh.app.pid != initial.pid
+                                || fresh.window.window_id != initial.window
+                                || (goal.comment() && Binding::of(&fresh) != initial)
+                            {
+                                final_status = "target-changed".into();
+                                break;
+                            }
+                            snap = fresh;
+                        }
+                        Err(e) => {
+                            final_status = "observation-failed".into();
+                            final_reason = Some(e.to_string());
+                            break;
+                        }
+                    }
+                }
                 if let Some(reason) = replan_reason {
                     history_summary.push(format!("replan after round {round}: {reason}"));
                     let _ = self.events_tx.send(EngineEvent::Replan {
@@ -5970,7 +6683,15 @@ impl SkyGlideEngine {
 
                 if snap.frame == start_frame {
                     consecutive_no_progress += 1;
-                    if consecutive_no_progress >= 2 && cfg_snapshot.planner.enable_vision_fallback {
+                    if consecutive_no_progress >= 3 {
+                        final_status = "unverified".into();
+                        final_reason = Some("No visible progress after refresh".into());
+                        break;
+                    }
+                    if consecutive_no_progress >= 2
+                        && !request_vision_next
+                        && cfg_snapshot.planner.enable_vision_fallback
+                    {
                         request_vision_next = true;
                         vision_upgrades += 1;
                         let _ = self.events_tx.send(EngineEvent::VisionUpgrade {
@@ -5987,6 +6708,200 @@ impl SkyGlideEngine {
             }
         }
 
+        let verification_start = Instant::now();
+        // AX notifications can arrive before a browser has mounted its new DOM.
+        // Poll only for the requested evidence, never repeat the click.
+        if final_status == "ok"
+            && !local_fast_path
+            && matches!(goal, Goal::Video | Goal::Panel)
+            && steps_out
+                .iter()
+                .any(|s| s.verb == "invoke" && s.status == "ok")
+        {
+            let budget = if goal == Goal::Video { 4500 } else { 2500 };
+            while verification_start.elapsed() < Duration::from_millis(budget) {
+                if snap.window.window_id != initial.window
+                    || snap.app.pid != initial.pid
+                    || (goal == Goal::Panel && Binding::of(&snap) != initial)
+                {
+                    final_status = "target-changed".into();
+                    break;
+                }
+                if (goal == Goal::Video
+                    && Binding::of(&snap).video()
+                    && Binding::of(&snap) != initial)
+                    || (goal == Goal::Panel && editor(&snap).is_some())
+                {
+                    break;
+                }
+                tokio::select! {
+                    _=run_cancel.cancelled()=>break,
+                    _=tokio::time::sleep(Duration::from_millis(65))=>{}
+                }
+                let Ok(raw) = self
+                    .driver
+                    .observe_tree(&effective_selector, obs_opts.clone())
+                    .await
+                else {
+                    final_status = "observation-failed".into();
+                    break;
+                };
+                snap = Snapshot::from_raw(&raw, None);
+                reads += 1;
+            }
+        }
+        let ActionEvidence {
+            filled,
+            miss,
+            receipt_before,
+            sent,
+            first_action_ms,
+            reads: preflight_reads,
+        } = proof;
+        reads += preflight_reads;
+        let mut completion = None;
+        if final_status == "ok"
+            && let Some(until) = required
+        {
+            // A model cannot satisfy an explicit postcondition by simply saying done.
+            match self
+                .driver
+                .observe_tree(&effective_selector, obs_opts.clone())
+                .await
+            {
+                Ok(raw) => {
+                    snap = Snapshot::from_raw(&raw, None);
+                    reads += 1;
+                    if snap.app.pid != initial.pid
+                        || snap.window.window_id != initial.window
+                        || !snap.elements.iter().any(|e| {
+                            !e.secure
+                                && (e.label.contains(until)
+                                    || e.value.as_ref().is_some_and(|v| v.contains(until)))
+                        })
+                    {
+                        final_status = "unverified".into();
+                        final_reason = Some("Expected UI evidence was absent".into());
+                    }
+                }
+                Err(_) => final_status = "observation-failed".into(),
+            }
+        }
+        if run_cancel.is_cancelled() {
+            final_status = "aborted".into();
+        }
+        if final_status == "ok" {
+            let same = Binding::of(&snap) == initial;
+            let value_matches = editor(&snap).is_some_and(|e| {
+                e.value.as_ref() == filled.as_ref()
+                    || (e.label.is_empty()
+                        && e.value.as_deref().and_then(|v| v.strip_suffix('\n'))
+                            == filled.as_deref())
+            });
+            let wrote = filled.is_some();
+            let general_proof = steps_out.iter().any(|step| {
+                step.status == "ok"
+                    && (!matches!(step.verb.as_str(), "find" | "wait" | "refresh" | "vision")
+                        || step.verb == "find" && local_fast_path)
+            });
+            let stage = match goal {
+                Goal::Manage
+                    if snap.app.pid == initial.pid
+                        && snap.window.window_id == initial.window
+                        && managed(&snap) =>
+                {
+                    "verified"
+                }
+                Goal::Video if evidence::video_ready(&snap, &initial) && general_proof => {
+                    self.task_bindings
+                        .lock()
+                        .await
+                        .insert(norm_session.clone(), Binding::of(&snap));
+                    "verified"
+                }
+                Goal::Panel if same && panel_open(&snap) => {
+                    if editor(&snap).is_none() {
+                        final_summary = Some("评论区已打开，尚未确认可写的评论框".into());
+                    }
+                    "verified"
+                }
+                Goal::Draft if final_summary.as_ref().is_some_and(|v| !v.trim().is_empty()) => {
+                    let text = final_summary.as_deref().unwrap_or_default();
+                    if !text.contains(['\n', '\r']) && text.chars().count() <= 500 {
+                        self.drafts
+                            .lock()
+                            .await
+                            .insert(norm_session.clone(), (initial.clone(), text.to_string()));
+                    }
+                    "draft"
+                }
+                Goal::Fill if same && wrote && value_matches => "filled",
+                Goal::Send
+                    if same
+                        && sent
+                        && wrote
+                        && !receipt_before
+                        && editor(&snap).is_some_and(|e| e.value.as_deref() == Some(""))
+                        && snap.elements.iter().any(|e| {
+                            e.role == "AXStaticText" && Some(&e.label) == filled.as_ref()
+                        }) =>
+                {
+                    "verified"
+                }
+                Goal::Send if sent => "sent-unverified",
+                Goal::General if required.is_some() && completed && !miss => "verified",
+                Goal::General if completed && general_proof && !miss => "executed",
+                _ => "unverified",
+            };
+            completion = Some(stage.to_string());
+            if matches!(stage, "draft" | "sent-unverified" | "unverified") {
+                final_status = stage.into();
+                final_reason = Some(
+                    match stage {
+                        "draft" => "Draft only; no input or send",
+                        "sent-unverified" => "Submission attempted; verify manually before retry",
+                        _ => "Goal lacks evidence; no verified result",
+                    }
+                    .into(),
+                );
+            }
+        }
+        if goal == Goal::Fill
+            && (protected || pending.is_some())
+            && mode != ExecutionMode::Preview
+            && matches!(final_status.as_str(), "unverified" | "target-unverified")
+            && filled.is_none()
+            && Binding::of(&snap) == initial
+        {
+            final_status = "target-unverified".into();
+            let detail = if let Some(field) = editor(&snap) {
+                if !evidence::empty(&snap, field) {
+                    "评论框已有草稿或无法确认是否为空，未覆盖"
+                } else {
+                    final_status = "unverified".into();
+                    "评论框已就绪，请提供确切评论内容或项目地址"
+                }
+            } else if panel_open(&snap) {
+                "评论区已打开，尚未确认唯一可写的评论框"
+            } else {
+                "未找到唯一的评论入口或编辑框"
+            };
+            final_reason = Some(format!("{detail}，未发送"));
+            if editor(&snap).is_none() || requested_text.is_none() {
+                self.pending_comments.lock().await.insert(
+                    norm_session.clone(),
+                    PendingComment {
+                        binding: initial.clone(),
+                        at: Instant::now(),
+                        text: requested_text,
+                    },
+                );
+            }
+        }
+        verification_ms += verification_start.elapsed().as_millis() as u64;
+        if !matches!(final_status.as_str(), "ok" | "draft" | "preview") {
+            final_summary = None;
+        }
         let steps_dispatched = steps_out.iter().filter(|s| s.status == "ok").count();
         let telemetry = RunTelemetry {
             observe_ms,
@@ -5999,6 +6914,14 @@ impl SkyGlideEngine {
             planner_rounds,
             vision_upgrades,
             local_fast_path,
+            queue_ms,
+            startup_ms,
+            inference_ms,
+            voice_queue_ms: params.voice_queue_ms,
+            model_first_chunk_ms,
+            verification_ms,
+            first_action_ms,
+            completion,
         };
 
         if !is_nested {
@@ -6060,34 +6983,6 @@ impl SkyGlideEngine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn execute_single_command_in_run(
-        &self,
-        index: usize,
-        cmd: &DslCommand,
-        snap: &Snapshot,
-        mode: ExecutionMode,
-        safety_cfg: &crate::config::SafetyConfig,
-        allow_risky: bool,
-        takeover: &mut HumanTakeoverGuard,
-        run_id: &str,
-        cancel: &CancellationToken,
-    ) -> StepOutcome {
-        self.execute_single_command_in_run_for_session(
-            "default",
-            index,
-            cmd,
-            snap,
-            mode,
-            safety_cfg,
-            allow_risky,
-            takeover,
-            run_id,
-            cancel,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn execute_single_command_in_run_for_session(
         &self,
         session: &str,
@@ -6100,6 +6995,7 @@ impl SkyGlideEngine {
         takeover: &mut HumanTakeoverGuard,
         run_id: &str,
         cancel: &CancellationToken,
+        checked_element: Option<IndexedElement>,
     ) -> StepOutcome {
         let t0 = Instant::now();
         let verb = cmd.verb_name().to_string();
@@ -6195,6 +7091,7 @@ impl SkyGlideEngine {
         };
 
         let (owned_resolved_elem, resolved_ocr_match) = match cmd {
+            _ if checked_element.is_some() => (checked_element, None),
             DslCommand::Invoke { target } | DslCommand::MoveTarget { target } => {
                 if let Some((fid, nid)) = parse_frame_node_ref(target) {
                     match self
@@ -6445,7 +7342,31 @@ impl SkyGlideEngine {
                         .await
                     {
                         Ok(ApprovalDecision::Allow) => {
-                            // User approved this single risky action; proceed!
+                            let selector = TargetSelector {
+                                pid: Some(snap.app.pid),
+                                window_id: Some(snap.window.window_id),
+                                ..Default::default()
+                            };
+                            if !self
+                                .driver
+                                .observe_tree(&selector, ObserveOptions::default())
+                                .await
+                                .is_ok_and(|r| {
+                                    current_target(cmd, snap, &Snapshot::from_raw(&r, None))
+                                })
+                            {
+                                return StepOutcome {
+                                    index,
+                                    verb,
+                                    target: target_label,
+                                    status: "target-changed".into(),
+                                    detail: Some("Target changed during approval".into()),
+                                    elapsed_ms: t0.elapsed().as_millis() as u64,
+                                    route: None,
+                                    background_unavailable: None,
+                                    hint: None,
+                                };
+                            }
                         }
                         Ok(ApprovalDecision::Deny) => {
                             return StepOutcome {
@@ -6533,6 +7454,19 @@ impl SkyGlideEngine {
         });
         let mut step_hint: Option<String> = None;
 
+        if cancel.is_cancelled() {
+            return StepOutcome {
+                index,
+                verb,
+                target: target_label,
+                status: "aborted".into(),
+                detail: None,
+                elapsed_ms: t0.elapsed().as_millis() as u64,
+                route: None,
+                background_unavailable: None,
+                hint: None,
+            };
+        }
         let exec_res: Result<Option<String>, PlatformError> = if let Some(err_msg) =
             frame_handle_error
         {
@@ -6551,6 +7485,13 @@ impl SkyGlideEngine {
                                 Ok(()) => {
                                     step_route = Some("background_ax".to_string());
                                     Ok(Some(format!("set #{}={}", el.id, el.path)))
+                                }
+                                Err(e)
+                                    if cancel.is_cancelled()
+                                        || editor(snap).is_some_and(|v| v.path == el.path)
+                                        || snap.url.is_some() =>
+                                {
+                                    Err(e)
                                 }
                                 Err(_) => {
                                     step_route = Some("background_pid_event".to_string());
@@ -7560,11 +8501,17 @@ impl SkyGlideEngine {
                         .take(5)
                         .map(|e| format!("#{} {}", e.id, e.label))
                         .collect();
-                    Ok(Some(format!(
-                        "found {} match(es): {}",
-                        hits.len(),
-                        hits.join(", ")
-                    )))
+                    if hits.is_empty() {
+                        Err(PlatformError::ElementNotFound(
+                            "found 0 match(es); refresh or use visual text".into(),
+                        ))
+                    } else {
+                        Ok(Some(format!(
+                            "found {} match(es): {}",
+                            hits.len(),
+                            hits.join(", ")
+                        )))
+                    }
                 }
                 DslCommand::Wait { ms, expect } => {
                     if let Some(text) = expect {
@@ -7586,7 +8533,7 @@ impl SkyGlideEngine {
                                     };
                                 }
                                 _ = tokio::time::sleep(Duration::from_millis((*ms).min(1500))) => {
-                                    Ok(Some(format!("waited up to {ms}ms for `{text}`")))
+                                    Ok(Some(format!("waited up to {}ms for `{text}`",(*ms).min(1500))))
                                 }
                             }
                         }
@@ -7606,7 +8553,7 @@ impl SkyGlideEngine {
                                 };
                             }
                             _ = tokio::time::sleep(Duration::from_millis((*ms).min(1500))) => {
-                                Ok(Some(format!("waited {ms}ms")))
+                                Ok(Some(format!("waited {}ms (requested {ms}ms)",(*ms).min(1500))))
                             }
                         }
                     }
@@ -7721,15 +8668,83 @@ impl SkyGlideEngine {
         Ok(Some(format!("menu {}", path.join(" > "))))
     }
 
+    // Chrome acknowledges AXSetValue before it publishes the new AXValue.
+    // Retry the read only. Neither focus nor the write may be replayed.
+    async fn verify_task_write(
+        &self,
+        gate: &TaskGate<'_>,
+        before: &Snapshot,
+        after: &mut Snapshot,
+        cmd: &DslCommand,
+        reads: &mut usize,
+    ) -> Option<String> {
+        let (DslCommand::Fill { target, value } | DslCommand::Set { target, value }) = cmd else {
+            return None;
+        };
+        if !gate.goal.comment() {
+            return self.verify_readback(after, target, value).await;
+        }
+        let Some(original) = editor(before) else {
+            return Some("评论框身份不明".into());
+        };
+        let started = Instant::now();
+        loop {
+            if gate.cancel.is_cancelled()
+                || Binding::of(after) != *gate.initial
+                || before.has_modal_dialog != after.has_modal_dialog
+            {
+                return Some("回读时窗口或视频已变化".into());
+            }
+            let Some(field) = editor(after).filter(|v| {
+                v.path == original.path && v.role == original.role && v.label == original.label
+            }) else {
+                return Some("回读时评论框已变化，未重试写入".into());
+            };
+            let actual = field.value.as_deref().unwrap_or_default();
+            let matches = actual == value
+                || (original.label.is_empty()
+                    && original.value.as_deref() == Some("\n")
+                    && actual.strip_suffix('\n') == Some(value.as_str()));
+            if matches
+                && self
+                    .verify_readback(after, &format!("#{}", field.id), actual)
+                    .await
+                    .is_none()
+            {
+                return None;
+            }
+            if (!evidence::empty(after, field) && !matches)
+                || started.elapsed() >= Duration::from_millis(900)
+            {
+                return Some("评论框回读与原文不一致，未重试写入".into());
+            }
+            tokio::select! {
+                _=gate.cancel.cancelled()=>return Some("已取消".into()),
+                _=tokio::time::sleep(Duration::from_millis(40))=>{}
+            }
+            let Ok(raw) = self
+                .driver
+                .observe_tree(gate.selector, gate.options.clone())
+                .await
+            else {
+                return Some("无法回读评论框".into());
+            };
+            *after = Snapshot::from_raw(&raw, None);
+            *reads += 1;
+        }
+    }
+
     async fn verify_readback(
         &self,
         snap: &Snapshot,
         target: &str,
         expected: &str,
     ) -> Option<String> {
-        let el = snap.find_by_label_or_id(target)?;
+        let Some(el) = snap.find_by_label_or_id(target) else {
+            return Some("write target disappeared".into());
+        };
         if el.secure {
-            return None;
+            return Some("write target protected".into());
         }
         let actual = self
             .driver
@@ -7740,9 +8755,7 @@ impl SkyGlideEngine {
             .or_else(|| el.value.clone())
             .unwrap_or_default();
         if actual != expected {
-            Some(format!(
-                "readback mismatch on `{target}`: expected \"{expected}\", got \"{actual}\""
-            ))
+            Some(format!("readback mismatch on `{target}`"))
         } else {
             None
         }
@@ -7867,7 +8880,7 @@ impl SkyGlideEngine {
         app: Option<String>,
         pid: Option<i32>,
         window_id: Option<u32>,
-    ) -> CancellationToken {
+    ) -> (CancellationToken, LaneLease) {
         let norm_session = normalize_session_id(Some(session));
         let cancel = CancellationToken::new();
         let lane_summary = ActiveLaneSummary {
@@ -7880,6 +8893,20 @@ impl SkyGlideEngine {
             window_id,
             started_at_ms: summary.started_at_ms,
             current_action: summary.goal.clone(),
+        };
+        self.progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(summary.run_id.clone(), vec![]);
+        let lease = LaneLease {
+            progress: self.progress.clone(),
+            token: cancel.clone(),
+            summary: summary.clone(),
+            lanes: self.lanes.clone(),
+            active: self.active_run.clone(),
+            approval: self.pending_approval.clone(),
+            history: self.history.clone(),
+            events: self.events_tx.clone(),
         };
         self.lanes
             .register_lane(lane_summary, Some(cancel.clone()))
@@ -7897,7 +8924,7 @@ impl SkyGlideEngine {
                 cancel: cancel.clone(),
             });
         }
-        cancel
+        (cancel, lease)
     }
 
     pub(crate) async fn finish_active_run_public(&self, record: RunRecord) {
@@ -7905,9 +8932,25 @@ impl SkyGlideEngine {
     }
 
     async fn finish_active_run(&self, record: RunRecord) {
-        self.lanes.unregister_lane(&record.run_id).await;
+        // Take all locks before claiming the record, so dropping this future cannot lose it.
+        let mut pending = self.pending_approval.lock().await;
+        if pending
+            .as_ref()
+            .is_some_and(|slot| slot.info.run_id == record.run_id)
         {
-            let mut active = self.active_run.lock().await;
+            *pending = None;
+        }
+        drop(pending);
+        let mut active = self.active_run.lock().await;
+        let mut hist = self.history.write().await;
+        if !self.lanes.unregister_lane(&record.run_id).await {
+            return;
+        }
+        self.progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&record.run_id);
+        {
             if active
                 .as_ref()
                 .is_some_and(|a| a.summary.run_id == record.run_id)
@@ -7916,7 +8959,6 @@ impl SkyGlideEngine {
             }
         }
         {
-            let mut hist = self.history.write().await;
             if hist.len() >= 50 {
                 hist.pop_front();
             }
@@ -7930,6 +8972,14 @@ impl SkyGlideEngine {
     }
 
     fn emit_step(&self, run_id: &str, step: &StepOutcome) {
+        if let Some(steps) = self
+            .progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(run_id)
+        {
+            steps.push(step.clone());
+        }
         let _ = self.events_tx.send(EngineEvent::Step {
             run_id: run_id.to_string(),
             step: step.clone(),

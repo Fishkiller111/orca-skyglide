@@ -734,8 +734,13 @@ export function resolveOverlayBinary(): string | null {
   )
 
   for (const candidate of candidates) {
-    if (existsSync(candidate)) {
-      return candidate
+    if (!existsSync(candidate)) continue
+    try {
+      const plist = readFileSync(join(dirname(candidate), '..', 'Info.plist'), 'utf8')
+      const version = plist.match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/)?.[1]
+      if (version === EXPECTED_BUNDLE_VERSION) return candidate
+    } catch {
+      // Missing or unreadable version metadata cannot establish compatibility.
     }
   }
   return null
@@ -1131,6 +1136,7 @@ async function isPortFree(port: number): Promise<boolean> {
 }
 
 interface HealthProbeResult {
+  busy?: boolean
   reachable: boolean
   isSkyGlideDaemon: boolean
   pid: number | null
@@ -1150,7 +1156,7 @@ async function probeDaemonHealth(port: number, timeoutMs = 500): Promise<HealthP
       typeof body?.pid === 'number' && Number.isInteger(body.pid) && body.pid > 1
         ? body.pid
         : null
-    return { reachable: true, isSkyGlideDaemon: isSkyGlide, pid }
+    return { reachable: true, isSkyGlideDaemon: isSkyGlide, busy: body?.busy === true, pid }
   } catch {
     return { reachable: false, isSkyGlideDaemon: false, pid: null }
   }
@@ -1192,6 +1198,9 @@ export async function reclaimStaleDaemon(
   const recordedPid = readPidFile(pidPath)
 
   const health = await probeDaemonHealth(port, 500)
+  if (health.isSkyGlideDaemon && health.busy) {
+    return { status: 'occupied_by_other', reclaimedPids: [], error: 'SkyGlide has active work. Upgrade deferred.' }
+  }
   const allListeningPids = findListeningPidsOnPort(port)
   const externalListeningPids = allListeningPids.filter(
     (pid) => pid !== process.pid && pid !== ownPid
@@ -2283,8 +2292,7 @@ class WorkerRuntime {
       }
     }
 
-    // Fall back to older cached binary if one exists on disk (e.g. offline upgrade attempt)
-    return cached.daemonPath
+    return null
   }
 
   async retryBootstrap(force = false): Promise<SkyGlideStateSnapshot> {
@@ -2525,7 +2533,7 @@ class WorkerRuntime {
           await this.stopChildProcess()
           const detail = stderrTail.length > 0 ? `: ${stderrTail[stderrTail.length - 1]}` : ''
           this.state.daemonState = 'error'
-          this.state.lastError = `daemon did not answer /health on port ${cfg.port}${detail}`
+          this.state.lastError ??= `daemon did not answer /health on port ${cfg.port}${detail}`
         }
         await this.updateStatusBar()
         this.broadcastState()
@@ -2536,7 +2544,7 @@ class WorkerRuntime {
       this.state.lastError = null
       await this.syncConfigToDaemon(cfg)
       await this.refreshStatus()
-      await this.getVoicePresets(true)
+      void this.getVoicePresets(false).catch(() => {})
       this.startEventStream()
       await this.syncOverlayProcess(cfg)
       await this.updateStatusBar()
@@ -2552,6 +2560,10 @@ class WorkerRuntime {
   }
 
   async restartDaemon(): Promise<SkyGlideStateSnapshot> {
+    if (this.state.daemonState === 'running' && (await probeDaemonHealth(this.state.config.port)).busy) {
+      this.state.lastError = 'SkyGlide has active work. Restart deferred.'
+      return this.cloneState()
+    }
     await this.stopOverlayProcess()
     await this.stopChildProcess()
     if (isSpawnDisabled()) {
@@ -2579,7 +2591,8 @@ class WorkerRuntime {
         })
         if (resp.ok) {
           const data = (await resp.json().catch(() => null)) as Record<string, unknown> | null
-          if (data?.service && data.service !== 'skyglide-daemon') {
+          if (data?.service !== 'skyglide-daemon' || data.version !== EXPECTED_BUNDLE_VERSION) {
+            this.state.lastError = 'Expected SkyGlide ' + EXPECTED_BUNDLE_VERSION + ', got ' + String(data?.version ?? 'unknown')
             return false
           }
           if (
@@ -3185,7 +3198,7 @@ class WorkerRuntime {
       await this.refreshStatus()
       return {
         runId: data.runId ?? null,
-        status: data.status ?? 'ok',
+        status: data.status ?? 'unverified',
         mode: data.mode ?? effectiveMode,
         summary: data.summary ?? null,
         reason: data.reason ?? null,

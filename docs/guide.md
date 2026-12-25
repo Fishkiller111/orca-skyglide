@@ -139,6 +139,6 @@ Open the floating Voice Command panel via the sidebar **Voice Panel** button or 
 
 ## 6. Automated Binary Bootstrap & Offline Settings
 
-- **`autoDownloadBinaries`** (default `true`): Automatically downloads and SHA-256 verifies `skyglide-macos-arm64-v0.9.0-beta.1.tar.gz` into `~/Library/Caches/orca-skyglide/bin/` when no matching binary exists locally.
+- **`autoDownloadBinaries`** (default `true`): Automatically downloads and SHA-256 verifies `skyglide-macos-arm64-v0.9.1.tar.gz` into `~/Library/Caches/orca-skyglide/bin/` when no matching binary exists locally.
 - **`daemonPath`**: Optional absolute path override (e.g., for custom/offline builds or air-gapped machines). Takes highest priority over cached and dev builds.
 - **Version Marker**: Bootstrapped bundles record `~/Library/Caches/orca-skyglide/bin/bundle-version.json` (`version`, `sha256`, `installedAt`). Local `make build-all` installs work alongside it seamlessly.

@@ -133,8 +133,8 @@ impl LaneManager {
         }
     }
 
-    pub async fn unregister_lane(&self, run_id: &str) {
-        self.active_lanes.lock().await.remove(run_id);
+    pub async fn unregister_lane(&self, run_id: &str) -> bool {
+        self.active_lanes.lock().await.remove(run_id).is_some()
     }
 
     pub async fn list_lanes(&self) -> Vec<ActiveLaneSummary> {

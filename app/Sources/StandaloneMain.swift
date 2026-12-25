@@ -129,8 +129,11 @@ final class SkyGlideStandaloneAppDelegate: NSObject, NSApplicationDelegate {
                 do {
                     let res = try await client.dispatchVoice(text: text, app: app, mode: mode)
                     let ms = res.telemetry?.totalMs.map { " · \($0)ms" } ?? ""
-                    let summary = res.summary ?? res.status ?? "ok"
-                    self.mainWindow.showFeedback("\(summary)\(ms)")
+                    let ok = res.status == "ok" || res.status == "preview"
+                    let label = ok ? res.telemetry?.completion ?? res.status ?? "unknown" : res.status ?? "unknown"
+                    let detail = ok || label == "draft" ? res.summary : res.reason
+                    let summary = "[\(label)] " + (detail ?? "")
+                    self.mainWindow.showFeedback("\(summary)\(ms)", isError: !ok && label != "draft")
                     await self.refreshDashboardData()
                 } catch {
                     self.mainWindow.showFeedback(error.localizedDescription, isError: true)

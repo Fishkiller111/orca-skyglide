@@ -31,7 +31,7 @@
 </p>
 
 > [!NOTE]
-> **Public Beta — `v0.9.0-beta.1` (`0.9 Beta`)**: This release consolidates the full Dual-Track Background Multi-Lane engine, Skydive Aurora Liquid Glass UI overhaul, 4-dialect Cloud Live Voice (including native OpenAI GPT-Live `/v1/live/sessions`), continuous 24&nbsp;kHz echo-gated audio clock, local Apple Metal Whisper / `Qwen3-ASR`, and the universal `/skyglide` skill. APIs and visual polish may continue evolving ahead of `1.0.0`.
+> **Latest Release — `v0.9.1` (Orca Plugin Bundle) & `standalone-v0.9.1` (Standalone macOS App, build 92)**: Consolidates the Dual-Track Background Multi-Lane engine, Skydive Aurora Liquid Glass UI, 4-dialect Cloud Live Voice, local Apple Metal Whisper / `Qwen3-ASR`, standalone `SkyGlide.app`, and `0.9.1` reliability/latency fixes (evidence-separated task status, session-scoped planner reuse, Chinese quick paths, exact system-window matching, bounded readback verification, and failure-reason retention). APIs and visual polish may continue evolving ahead of `1.0.0`.
 
 ---
 
@@ -145,9 +145,10 @@ make bench
 
 ## Quick Start
 
-### 1. Install in Orca (Prebuilt Apple Silicon Bundle)
-- Open **Orca → Plugins → Install Plugin** and point to `https://github.com/Fishkiller111/orca-skyglide` (or load `./plugin` locally).
-- On first enable, SkyGlide automatically downloads and SHA-256 verifies `skyglide-macos-arm64-v0.9.0-beta.1.tar.gz` into `~/Library/Caches/orca-skyglide/bin/` — zero local Rust or Swift toolchain required.
+### 1. Install in Orca (Prebuilt Apple Silicon Bundle) or Download Standalone App
+- **Standalone macOS App (no Orca required)**: Download `SkyGlide-standalone-v0.9.1-macos-arm64.dmg` from [`standalone-v0.9.1`](https://github.com/Fishkiller111/orca-skyglide/releases/tag/standalone-v0.9.1), verify `SHA256SUMS.txt`, and drag `SkyGlide.app` into Applications (ad-hoc signed, not notarized).
+- **Orca Plugin**: Open **Orca → Plugins → Install Plugin** and point to `https://github.com/Fishkiller111/orca-skyglide` (or load `./plugin` locally).
+- On first enable, SkyGlide automatically downloads and SHA-256 verifies `skyglide-macos-arm64-v0.9.1.tar.gz` from [`v0.9.1`](https://github.com/Fishkiller111/orca-skyglide/releases/tag/v0.9.1) into `~/Library/Caches/orca-skyglide/bin/` — zero local Rust or Swift toolchain required.
 
 ### 2. Build from Source (macOS 15+ · Apple Silicon)
 ```sh
@@ -184,6 +185,7 @@ Or toggle **Install `/skyglide` Skill** directly in **SkyGlide → Settings → 
 
 - [x] **`v0.1`–`v0.3`**: Clean-room Rust `AXObserver` daemon, 3-layer engine, pure-Rust SoM, frosted Risk Approval HUD, cross-window workflows
 - [x] **`v0.9.0-beta.1` (`0.9 Beta`)**: Automated SHA-256 bootstrap, Local Metal Whisper & `Qwen3-ASR`, universal `/skyglide` skill, 4-dialect full-duplex Live Voice Floating Island (incl. native OpenAI GPT-Live `/v1/live/sessions` + continuous 24&nbsp;kHz echo gate), Dual-Track non-interfering multi-lane CUA, Skydive Aurora Liquid Glass overhaul, minimalist 3-tab Settings
+- [x] **`v0.9.1` / `standalone-v0.9.1`**: Native standalone `SkyGlide.app`, evidence-based task status & failure-reason retention, session-scoped planner reuse, exact browser window matching, Chinese shortcut paths & bounded readback verification
 - [ ] **`v0.9.x` Beta Feedback**: Public community hardening, Apple Developer ID notarized builds, extended app recipes
 - [ ] **`v1.0.0` GA**: Stable catalog release in the Orca Plugin Directory
 

@@ -1025,10 +1025,10 @@ final class VoicePanelController: NSObject, NSTextFieldDelegate {
                 doneLabel = strings.islandDone(ms: ms)
             } else if let s = summary ?? reason, !s.isEmpty {
                 doneLabel = s
-            } else if let ms = totalMs {
-                doneLabel = strings.islandDone(ms: ms)
             } else {
-                doneLabel = strings.islandListening
+                let labels = ["draft":"仅草稿", "filled":"已填入", "verified":"已验证", "executed":"已执行",
+                              "sent-unverified":"发送待核实", "unverified":"待核实", "aborted":"已中断"]
+                doneLabel = labels[status] ?? status
             }
             transport.setExecuting(false, statusText: doneLabel)
 

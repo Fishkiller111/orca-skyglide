@@ -17,7 +17,7 @@ import {
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, posix, resolve } from 'node:path'
 
-export const EXPECTED_BUNDLE_VERSION = '0.9.0-beta.1'
+export const EXPECTED_BUNDLE_VERSION = '0.9.1'
 export const DEFAULT_RELEASE_BASE_URL =
   'https://github.com/Fishkiller111/orca-skyglide/releases/download'
 export const BUNDLE_VERSION_FILE = 'bundle-version.json'
@@ -184,6 +184,11 @@ export function checkInstalledBundle(options?: {
   const hasDaemon = existsSync(daemonCandidate)
   const hasOverlay = existsSync(overlayCandidate)
   const marker = readBundleVersionMarker(cacheDir)
+  const plist = join(cacheDir, OVERLAY_APP_NAME, 'Contents', 'Info.plist')
+  const overlayVersion = existsSync(plist)
+    ? readFileSync(plist, 'utf8').match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/)?.[1]
+    : null
+  const compatible = hasOverlay && overlayVersion === expectedVersion
 
   if (!hasDaemon) {
     return {
@@ -202,7 +207,7 @@ export function checkInstalledBundle(options?: {
       overlayPath: hasOverlay ? overlayCandidate : null,
       installedVersion: null,
       isLocalDevBuild: true,
-      upToDate: true
+      upToDate: compatible
     }
   }
 
@@ -211,7 +216,7 @@ export function checkInstalledBundle(options?: {
     overlayPath: hasOverlay ? overlayCandidate : null,
     installedVersion: marker.version,
     isLocalDevBuild: false,
-    upToDate: marker.version === expectedVersion
+    upToDate: compatible && marker.version === expectedVersion
   }
 }
 

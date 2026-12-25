@@ -2837,6 +2837,8 @@ export function getSpeechLanguageOptions(
 }
 
 export function runStatusLabel(locale: SupportedLocale, status: string): string {
+  const outcomes: Record<string, string> = { draft: '仅草稿', filled: '已填入', executed: '已执行', verified: '已验证', unverified: '未验证', 'unverified-write': '写入未验证', 'sent-unverified': '发送待核实', 'target-changed': '目标已变化', 'target-unverified': '目标未确认', 'duplicate-blocked': '已拦截重复提交', 'timeout': '超时' }
+  if (locale.startsWith('zh') && Object.hasOwn(outcomes, status)) return outcomes[status]
   const normalized = status.trim().toLowerCase()
   const keyMap: Record<string, MessageKey> = {
     ok: 'runStatus.ok',

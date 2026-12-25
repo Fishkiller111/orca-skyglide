@@ -1,5 +1,5 @@
 {
-  "$comment": "Template Orca Plugin Directory catalog entry for orca-skyglide v0.9.0-beta.1. Replace `releases.0.9.0-beta.1.ref` and `releases.0.9.0-beta.1.sha256` with the exact output of `orca plugin release-entry plugin --json` run on the published release commit.",
+  "$comment": "Template Orca Plugin Directory catalog entry for orca-skyglide v0.9.1. Replace `releases.0.9.1.ref` and `releases.0.9.1.sha256` with the exact output of `orca plugin release-entry plugin --json` run on the published release commit.",
   "catalogVersion": 1,
   "plugins": [
     {
@@ -28,8 +28,8 @@
         "path": "plugin"
       },
       "releases": {
-        "0.9.0-beta.1": {
-          "ref": "v0.9.0-beta.1",
+        "0.9.1": {
+          "ref": "v0.9.1",
           "sha256": "<run `orca plugin release-entry plugin --json` on tagged commit>"
         }
       }

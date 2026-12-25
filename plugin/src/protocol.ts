@@ -138,6 +138,11 @@ export interface BootstrapState {
 }
 
 export interface RunTelemetry {
+  completion?: string | null
+  queueMs?: number
+  startupMs?: number
+  inferenceMs?: number
+  firstActionMs?: number | null
   observeMs: number
   firstTokenMs?: number | null
   firstInputMs?: number | null

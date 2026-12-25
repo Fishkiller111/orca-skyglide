@@ -512,7 +512,7 @@ pub async fn execute_workflow(
         .clone()
         .unwrap_or_else(|| format!("workflow ({} steps)", params.workflow.steps.len()));
 
-    let cancel = engine
+    let (cancel, _lease) = engine
         .begin_lane_run(
             ActiveRunSummary {
                 run_id: run_id.clone(),
@@ -829,6 +829,7 @@ pub async fn execute_workflow(
                                                 &mut takeover,
                                                 &run_id,
                                                 &cancel,
+                                                None,
                                             )
                                             .await;
                                         let failed =
@@ -1124,6 +1125,7 @@ pub async fn execute_workflow(
         planner_rounds: 0,
         vision_upgrades: 0,
         local_fast_path: true,
+        ..Default::default()
     };
 
     let record = RunRecord {

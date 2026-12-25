@@ -88,7 +88,7 @@ const INITIAL_STATE: SkyGlideStateSnapshot = {
   bootstrapState: {
     status: 'idle',
     installedVersion: null,
-    expectedVersion: '0.9.0-beta.1',
+    expectedVersion: '0.9.1',
     error: null
   },
   skillStatus: null,
@@ -1574,12 +1574,12 @@ function buildHistoryRows(locale: SupportedLocale, history: readonly RunRecord[]
     key: run.runId,
     cells: {
       op: `${run.op} (${executionModeLabel(locale, run.mode)})`,
-      status: runStatusLabel(locale, run.status),
+      status: runStatusLabel(locale, run.status === 'ok' ? run.telemetry.completion ?? run.status : run.status),
       observe: `${run.telemetry.observeMs}ms`,
       firstToken:
         typeof run.telemetry.firstTokenMs === 'number'
           ? `${run.telemetry.firstTokenMs}ms`
-          : '0ms',
+          : '-',
       firstInput:
         typeof run.telemetry.firstInputMs === 'number'
           ? `${run.telemetry.firstInputMs}ms`
@@ -2230,7 +2230,7 @@ export default function SkyGlidePanel() {
                           </Box>
                           <Badge tone={runTone(run.status)}>
                             {tr('active.runDonePill', {
-                              status: runStatusLabel(locale, run.status),
+                              status: runStatusLabel(locale, run.status === 'ok' ? run.telemetry.completion ?? run.status : run.status),
                               totalMs: run.telemetry.totalMs
                             })}
                           </Badge>

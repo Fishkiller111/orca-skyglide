@@ -3780,6 +3780,8 @@ async fn execute_live_session_delegation(
     engine: Arc<SkyGlideEngine>,
     delegation_id: Option<String>,
     prompt: String,
+    session: String,
+    voice_queue_ms: u64,
 ) -> LiveDelegationCompletion {
     let trimmed = prompt.trim();
     if trimmed.is_empty() {
@@ -3949,6 +3951,8 @@ async fn execute_live_session_delegation(
                 .run_task(TaskParams {
                     selector: TargetSelector::default(),
                     goal: trimmed.to_string(),
+                    voice_queue_ms,
+                    session: Some(session),
                     mode: None,
                     allow_risky: false,
                     ..TaskParams::default()
@@ -3956,25 +3960,31 @@ async fn execute_live_session_delegation(
                 .await
             {
                 Ok(res) => {
-                    let blocked_or_failed = res.status.contains("blocked")
-                        || res.status.contains("refused")
-                        || res.status.contains("denied")
-                        || matches!(
-                            res.status.as_str(),
-                            "error" | "failed" | "aborted" | "stopped"
-                        );
-                    let detail = res
-                        .summary
-                        .as_deref()
-                        .or(res.reason.as_deref())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(&res.status);
-                    let summary = format!("SkyGlide ({}): {detail}", res.status);
+                    let blocked_or_failed = !matches!(res.status.as_str(), "ok" | "preview");
+                    let detail = if blocked_or_failed && res.status != "draft" {
+                        res.reason.as_deref()
+                    } else {
+                        res.summary.as_deref().or(res.reason.as_deref())
+                    }
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&res.status);
+                    let stage = if res.status == "ok" {
+                        res.telemetry.completion.as_deref().unwrap_or(&res.status)
+                    } else {
+                        &res.status
+                    };
+                    let detail = match stage {
+                        "filled" => "已回读评论框，文字已填入，尚未发送",
+                        "draft" => detail,
+                        "sent-unverified" => "提交结果待确认，请勿重复发送",
+                        _ => detail,
+                    };
+                    let summary = format!("SkyGlide ({stage}): {detail}");
                     let commentary = clip_live_commentary(
                         &format!(
                             "Desktop action completed with status `{}` for request `{trimmed}`: {detail} ({} steps).",
-                            res.status,
+                            stage,
                             res.steps.len()
                         ),
                         MAX_LIVE_COMMENTARY_CHARS,
@@ -4030,7 +4040,53 @@ impl LiveOutputAudioTracker {
     }
 }
 
+#[derive(Default)]
+struct VoiceTurns {
+    previous: String,
+    last_intent: String,
+    last_at: Option<std::time::Instant>,
+    ids: std::collections::HashSet<String>,
+}
+impl VoiceTurns {
+    fn next(&mut self, id: Option<&str>, text: &str) -> Option<String> {
+        if let Some(id) = id
+            && !self.ids.insert(id.to_owned())
+        {
+            return None;
+        }
+        let text = text.trim();
+        let fresh = text
+            .strip_prefix(&self.previous)
+            .filter(|v| !v.is_empty())
+            .unwrap_or(text)
+            .trim_start_matches([' ', '，', ',', '。', '?', '？']);
+        let intent = if self.last_intent.contains("首评")
+            && matches!(fresh, "写上去" | "直接写上去" | "直接填入")
+        {
+            "填入首评草稿"
+        } else {
+            fresh
+        };
+        self.previous = text.to_owned();
+        if intent.is_empty()
+            || (intent == self.last_intent
+                && self
+                    .last_at
+                    .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(2)))
+        {
+            return None;
+        }
+        self.last_at = Some(std::time::Instant::now());
+        self.last_intent = intent.to_owned();
+        Some(intent.to_owned())
+    }
+}
 struct LiveSessionsBridgeState {
+    lane: String,
+    turns: VoiceTurns,
+    previous_turn: Option<tokio::sync::oneshot::Receiver<()>>,
+    owner: std::sync::Weak<SkyGlideEngine>,
+    epoch: u64,
     muted: bool,
     barge_in_count: u64,
     assistant_transcript_buf: String,
@@ -4044,6 +4100,22 @@ struct LiveSessionsBridgeState {
     delegation_events: u64,
 }
 
+impl Drop for LiveSessionsBridgeState {
+    fn drop(&mut self) {
+        if let Some(engine) = self.owner.upgrade()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let lane = self.lane.clone();
+            runtime.spawn(async move {
+                engine.release_voice_session(&lane).await;
+            });
+        }
+        for handle in self.active_delegation_handles.drain(..) {
+            handle.abort();
+        }
+    }
+}
+
 enum LiveSessionEventAction {
     Continue,
     BreakClean,
@@ -4055,7 +4127,7 @@ async fn handle_live_sessions_upstream_event<S>(
     cfg: &RealtimeSessionConfig,
     client_ws: &mut WebSocket,
     up_sink: &mut S,
-    delegation_tx: &mpsc::UnboundedSender<LiveDelegationCompletion>,
+    delegation_tx: &mpsc::UnboundedSender<(u64, LiveDelegationCompletion)>,
     state: &mut LiveSessionsBridgeState,
     ev: &Value,
 ) -> LiveSessionEventAction
@@ -4377,6 +4449,28 @@ where
                 &state.last_user_utterance,
                 engine,
             );
+            let Some(prompt) = state.turns.next(delegation_id.as_deref(), &prompt) else {
+                return LiveSessionEventAction::Continue;
+            };
+            state.active_delegation_handles.retain(|h| !h.is_finished());
+            // A correction replaces pending work. Dependent follow-ups keep FIFO order.
+            if [
+                "改为", "改成", "取消", "停下", "不要", "停止", "instead ", "cancel", "stop",
+            ]
+            .iter()
+            .any(|prefix| prompt.starts_with(prefix))
+            {
+                state.epoch += 1;
+                for h in state.active_delegation_handles.drain(..) {
+                    h.abort();
+                }
+                engine
+                    .stop_scoped(Some(&state.lane), false, "voice correction")
+                    .await;
+                if !prompt.starts_with("改") && !prompt.starts_with("instead ") {
+                    return LiveSessionEventAction::Continue;
+                }
+            }
             let running_summary = "正在处理您的桌面操作请求...";
             let _ = send_client_msg(
                 client_ws,
@@ -4413,9 +4507,27 @@ where
 
             let eng_clone = Arc::clone(engine);
             let tx_clone = delegation_tx.clone();
+            let lane = state.lane.clone();
+            // Assign predecessor synchronously. Task polling order is not FIFO.
+            let (finished, next) = tokio::sync::oneshot::channel();
+            let queued_at = std::time::Instant::now();
+            let previous = state.previous_turn.replace(next);
+            let epoch = state.epoch;
             let handle = tokio::spawn(async move {
-                let done = execute_live_session_delegation(eng_clone, delegation_id, prompt).await;
-                let _ = tx_clone.send(done);
+                if let Some(wait) = previous {
+                    let _ = wait.await;
+                }
+
+                let done = execute_live_session_delegation(
+                    eng_clone,
+                    delegation_id,
+                    prompt,
+                    lane,
+                    queued_at.elapsed().as_millis() as u64,
+                )
+                .await;
+                let _ = tx_clone.send((epoch, done));
+                let _ = finished.send(());
             });
             state.active_delegation_handles.push(handle);
         }
@@ -4729,7 +4841,8 @@ async fn run_openai_live_sessions_bridge(
         )
         .await;
 
-    let (delegation_tx, mut delegation_rx) = mpsc::unbounded_channel::<LiveDelegationCompletion>();
+    let (delegation_tx, mut delegation_rx) =
+        mpsc::unbounded_channel::<(u64, LiveDelegationCompletion)>();
     let (inject_tx, mut inject_rx) = mpsc::unbounded_channel::<RealtimeInjectCommand>();
     let _rt_guard = engine.voice_bridge.register_realtime(ActiveRealtimeHandle {
         session_id: format!("rt_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
@@ -4741,6 +4854,11 @@ async fn run_openai_live_sessions_bridge(
     });
 
     let mut state = LiveSessionsBridgeState {
+        lane: format!("voice-{}", uuid::Uuid::new_v4()),
+        turns: VoiceTurns::default(),
+        previous_turn: None,
+        owner: Arc::downgrade(&engine),
+        epoch: 0,
         muted,
         barge_in_count: 0,
         assistant_transcript_buf: String::new(),
@@ -4754,6 +4872,7 @@ async fn run_openai_live_sessions_bridge(
         delegation_events: 0,
     };
 
+    engine.warm_voice_session(&state.lane).await;
     let mut audio_frames_in: u64 = 0;
     let mut audio_bytes_in: u64 = 0;
 
@@ -4916,10 +5035,9 @@ async fn run_openai_live_sessions_bridge(
                                 }
                                 ClientBridgeMessage::BargeIn => {
                                     state.barge_in_count += 1;
-                                    for h in state.active_delegation_handles.drain(..) {
-                                        h.abort();
-                                    }
-                                    let _ = engine.emergency_stop("realtime voice barge-in").await;
+                                    state.epoch+=1;
+                                    for h in state.active_delegation_handles.drain(..) {h.abort();}
+                                    engine.stop_scoped(Some(&state.lane),false,"realtime voice barge-in").await;
                                     let _ = send_client_msg(client_ws, &ServerBridgeMessage::AudioClear).await;
                                     let next_phase = if state.muted { "muted" } else { "listening" };
                                     let _ = send_client_msg(
@@ -5028,7 +5146,8 @@ async fn run_openai_live_sessions_bridge(
                     }
                 }
 
-                Some(done) = delegation_rx.recv() => {
+                Some((epoch,done)) = delegation_rx.recv() => {
+                    if epoch!=state.epoch{continue}
                     state.active_delegation_handles.retain(|h| !h.is_finished());
                     let _ = send_client_msg(
                         client_ws,
@@ -5092,6 +5211,8 @@ async fn run_openai_live_sessions_bridge(
     for h in state.active_delegation_handles.drain(..) {
         h.abort();
     }
+    engine.release_voice_session(&state.lane).await;
+    state.owner = std::sync::Weak::new();
     tracing::info!(
         provider = cfg.provider.as_str(),
         model = %cfg.model,
@@ -5142,4 +5263,23 @@ fn parse_pcm_mime_rate(mime: &str) -> Option<u32> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod voice_turn_tests {
+    use super::VoiceTurns;
+    #[test]
+    fn cumulative_turns_and_duplicate_delegations() {
+        let mut turns = VoiceTurns::default();
+        assert_eq!(
+            turns.next(Some("a"), "打开首个视频").as_deref(),
+            Some("打开首个视频")
+        );
+        assert_eq!(
+            turns.next(Some("b"), "打开首个视频打开评论区").as_deref(),
+            Some("打开评论区")
+        );
+        assert_eq!(turns.next(Some("b"), "重复"), None);
+        assert_eq!(turns.next(Some("c"), "打开评论区"), None);
+    }
 }

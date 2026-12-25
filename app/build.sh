@@ -90,7 +90,7 @@ DAEMON_CANDIDATES=(
 )
 BUNDLED_DAEMON=0
 for cand in "${DAEMON_CANDIDATES[@]}"; do
-  if [[ -x "$cand" ]]; then
+  if [[ -x "$cand" && "$("$cand" --version)" == "skyglide-daemon $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$SCRIPT_DIR/Info.plist")" ]]; then
     echo "[app] Bundling skyglide-daemon from $cand..."
     cp "$cand" "$BUILD_APP/Contents/Helpers/skyglide-daemon"
     chmod 0755 "$BUILD_APP/Contents/Helpers/skyglide-daemon"
@@ -100,7 +100,8 @@ for cand in "${DAEMON_CANDIDATES[@]}"; do
   fi
 done
 if [[ "$BUNDLED_DAEMON" -eq 0 ]]; then
-  echo "[app] Warning: skyglide-daemon not found to embed; run 'make build-daemon' first for a self-contained app."
+  echo "[app] Matching daemon required. Run make build-daemon." >&2
+  exit 1
 fi
 
 echo "[app] Ad-hoc signing $BUILD_APP..."

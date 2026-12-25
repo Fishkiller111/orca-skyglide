@@ -845,6 +845,24 @@ pub fn try_parse_local_shortcut(utterance: &str) -> Option<Vec<DslCommand>> {
     let clean_zh = strip_leading_polite_zh(raw);
     let clean_en = strip_leading_polite_en(&lower);
 
+    // Read-only, single-target lookups never need a planner round trip.
+    if let Some(label) = clean_zh
+        .strip_prefix("查找")
+        .or_else(|| clean_zh.strip_prefix("找到"))
+        .or_else(|| clean_en.strip_prefix("locate "))
+        .map(str::trim)
+        .filter(|l| {
+            !l.is_empty()
+                && l.chars().count() <= 48
+                && !has_multi_step_connector(l)
+                && !l.contains(['，', ',', '。', '\n'])
+        })
+    {
+        return Some(vec![DslCommand::Find {
+            query: label.to_string(),
+        }]);
+    }
+
     // 1. Hover / move to control or icon (check BEFORE launch so "移动到程序坞的 Unity 图标上" moves, not launches!)
     if let Some(target) = extract_hover_target(clean_zh, clean_en) {
         return Some(vec![

@@ -31,14 +31,14 @@ import type { SkyGlideStateSnapshot } from '../src/protocol.ts'
 function sampleState(overrides: Partial<SkyGlideStateSnapshot> = {}): SkyGlideStateSnapshot {
   return {
     daemonState: 'running',
-    daemonVersion: '0.9.0-beta.1',
+    daemonVersion: '0.9.1',
     daemonPath: '/tmp/skyglide-daemon',
     overlayState: 'running',
     overlayPath: '/tmp/SkyGlideOverlay',
     bootstrapState: {
       status: 'ready',
-      installedVersion: '0.9.0-beta.1',
-      expectedVersion: '0.9.0-beta.1',
+      installedVersion: '0.9.1',
+      expectedVersion: '0.9.1',
       error: null
     },
     skillStatus: {
@@ -320,7 +320,7 @@ describe('SkyGlide worker', () => {
 
       // v1.0 retryBootstrap handler responds cleanly in test mode
       const bsRes = await w.request('skyglide.retryBootstrap', { force: false })
-      assert.equal(bsRes.bootstrapState.expectedVersion, '0.9.0-beta.1')
+      assert.equal(bsRes.bootstrapState.expectedVersion, '0.9.1')
 
       // v1.1 voice preset RPCs persist voicePresetId & speechLanguage in storage:own
       const presets = await w.request('skyglide.getVoicePresets', { refresh: false, lang: 'zh-CN' })
@@ -1129,7 +1129,7 @@ describe('SkyGlide panel (v1.2 Skydive 3-View UI)', () => {
               status: 'error',
               stage: 'error',
               installedVersion: null,
-              expectedVersion: '0.9.0-beta.1',
+              expectedVersion: '0.9.1',
               error: 'Network timeout while fetching SHA256SUMS.txt'
             }
           }),
@@ -1141,8 +1141,8 @@ describe('SkyGlide panel (v1.2 Skydive 3-View UI)', () => {
               status: 'ready',
               stage: 'ready',
               percent: 100,
-              installedVersion: '0.9.0-beta.1',
-              expectedVersion: '0.9.0-beta.1',
+              installedVersion: '0.9.1',
+              expectedVersion: '0.9.1',
               error: null
             }
           })
@@ -1165,7 +1165,7 @@ describe('SkyGlide panel (v1.2 Skydive 3-View UI)', () => {
           stage: 'downloading_archive',
           percent: 55,
           installedVersion: null,
-          expectedVersion: '0.9.0-beta.1',
+          expectedVersion: '0.9.1',
           error: null
         }
       })
@@ -1181,7 +1181,7 @@ describe('SkyGlide panel (v1.2 Skydive 3-View UI)', () => {
           status: 'error',
           stage: 'error',
           installedVersion: null,
-          expectedVersion: '0.9.0-beta.1',
+          expectedVersion: '0.9.1',
           error: 'Checksum mismatch'
         }
       })
@@ -2082,7 +2082,7 @@ const server = http.createServer((req, res) => {
   const url = new URL(req.url || '/', 'http://127.0.0.1');
   if (url.pathname === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, service: 'skyglide-daemon', version: '1.0.0-mock', pid: process.pid }));
+    res.end(JSON.stringify({ ok: true, service: 'skyglide-daemon', version: '0.9.1', pid: process.pid }));
     return;
   }
   const auth = req.headers.authorization || '';
@@ -2142,7 +2142,7 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/status') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
-      version: '1.0.0-mock',
+      version: '0.9.1',
       uptimeMs: 50,
       permissions: { accessibilityTrusted: true, screenRecordingGranted: true, platform: 'macos' },
       config: {

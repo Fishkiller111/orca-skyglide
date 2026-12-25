@@ -242,14 +242,14 @@ const sampleVoicePresets: VoicePresetsSnapshot = {
 
 const runningState: SkyGlideStateSnapshot = {
   daemonState: 'running',
-  daemonVersion: '0.9.0-beta.1',
+  daemonVersion: '0.9.1',
   daemonPath: '~/Library/Caches/orca-skyglide/bin/skyglide-daemon',
   overlayState: 'running',
   overlayPath: '~/Library/Caches/orca-skyglide/bin/SkyGlide Overlay.app/Contents/MacOS/SkyGlideOverlay',
   bootstrapState: {
     status: 'ready',
-    installedVersion: '0.9.0-beta.1',
-    expectedVersion: '0.9.0-beta.1',
+    installedVersion: '0.9.1',
+    expectedVersion: '0.9.1',
     error: null
   },
   skillStatus: {
@@ -591,7 +591,7 @@ export default defineCheck({
           stage: 'downloading_archive',
           percent: 48,
           installedVersion: null,
-          expectedVersion: '0.9.0-beta.1',
+          expectedVersion: '0.9.1',
           error: null
         }
       })
@@ -611,8 +611,8 @@ export default defineCheck({
           status: 'error',
           stage: 'error',
           installedVersion: null,
-          expectedVersion: '0.9.0-beta.1',
-          error: 'SHA-256 verification failed for skyglide-macos-arm64-v0.9.0-beta.1.tar.gz'
+          expectedVersion: '0.9.1',
+          error: 'SHA-256 verification failed for skyglide-macos-arm64-v0.9.1.tar.gz'
         }
       })
     }

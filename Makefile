@@ -17,7 +17,7 @@ install-daemon: build-daemon
 build-overlay:
 	SKYGLIDE_BIN_CACHE_DIR="$(BIN_CACHE_DIR)" bash overlay/build.sh
 
-build-app: install-daemon
+build-app: build-daemon
 	bash app/build.sh
 
 install-app: build-app
@@ -27,7 +27,8 @@ install-app: build-app
 	codesign --verify --deep --strict "$(APP_INSTALL_DIR)/SkyGlide.app"
 	@echo "SkyGlide standalone app installed to: $(APP_INSTALL_DIR)/SkyGlide.app"
 
-build-all: install-daemon build-overlay build-app
+build-all: build-app
+	SKYGLIDE_BIN_CACHE_DIR="$(BIN_CACHE_DIR)" bash scripts/install-local.sh
 
 package-release:
 	bash scripts/package-release.sh
