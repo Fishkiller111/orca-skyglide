@@ -43,7 +43,8 @@ if [[ -z "$VERSION" ]]; then
 fi
 
 if [[ "$CARGO_VERSION" != "$VERSION" || "$PLUGIN_VERSION" != "$VERSION" ]]; then
-  echo "[package-release] Warning: version mismatch (arg=$VERSION, Cargo.toml=$CARGO_VERSION, orca-plugin.json=$PLUGIN_VERSION)" >&2
+  echo "[package-release] ERROR: version mismatch (arg=$VERSION, Cargo.toml=$CARGO_VERSION, orca-plugin.json=$PLUGIN_VERSION)" >&2
+  exit 1
 fi
 
 ARCH="$(uname -m)"
@@ -60,6 +61,10 @@ STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/skyglide-pkg-XXXXXX")"
 trap 'rm -rf "$STAGE_DIR"' EXIT
 
 echo "[package-release] Building skyglide-daemon (release, --locked)..."
+# Keep local account paths out of Rust diagnostics and native assertion strings.
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/build"
+export CFLAGS="${CFLAGS:-} -ffile-prefix-map=$HOME=/build"
+export CXXFLAGS="${CXXFLAGS:-} -ffile-prefix-map=$HOME=/build"
 (cd "$REPO_ROOT/daemon" && cargo build --release --locked)
 
 DAEMON_SRC="$REPO_ROOT/daemon/target/release/skyglide-daemon"

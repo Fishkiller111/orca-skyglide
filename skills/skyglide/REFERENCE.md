@@ -21,7 +21,7 @@ In `background` mode, SkyGlide **never** silently escalates to `drive`. Focus-st
 
 ## 2. MCP Operations (`skyglide` tool)
 
-Endpoint: `POST http://127.0.0.1:17420/mcp` (Streamable HTTP JSON-RPC 2.0).
+Standalone `POST http://127.0.0.1:17441/mcp` or plugin `POST http://127.0.0.1:17420/mcp` (Streamable HTTP JSON-RPC 2.0).
 
 | `op` | Purpose | Key Arguments |
 | --- | --- | --- |
@@ -135,7 +135,7 @@ One command per line in `plan` (newline-separated string or array of strings). C
 `skyglide-daemon` includes a built-in zero-dependency CLI mode invoked either via `~/.local/bin/skyglide` or `skyglide-daemon cli <command>`.
 
 ### Global Options
-- `--url <URL>`: Override MCP endpoint (defaults to `SKYGLIDE_MCP_URL` or `http://127.0.0.1:17420/mcp`).
+- `--url <URL>`: Override MCP endpoint (defaults to `SKYGLIDE_MCP_URL` or loopback `/mcp` on 17441 for the bundled CLI, 17420 for the plugin).
 - `--port <PORT>`: Loopback port shorthand (sets `http://127.0.0.1:<PORT>/mcp`).
 - `--compact`: Emit compact single-line JSON instead of pretty-printed JSON.
 - `-h`, `--help`: Show CLI usage.

@@ -2,6 +2,8 @@ import Foundation
 
 struct StandaloneFullStatus: Sendable {
     let version: String
+    let accessibilityTrusted: Bool?
+    let screenRecordingGranted: Bool?
     let plannerProvider: String
     let plannerModel: String
     let plannerReady: Bool
@@ -63,8 +65,11 @@ actor StandaloneControlClient {
         let account = cfg["accountLabel"] as? String
         let voiceLabel = (cfg["activeVoiceLabel"] as? String) ?? "Apple SpeechAnalyzer"
         let defaultMode = (cfg["defaultMode"] as? String) ?? "drive"
+        let permissions = root["permissions"] as? [String: Any]
         return StandaloneFullStatus(
             version: version,
+            accessibilityTrusted: permissions?["accessibilityTrusted"] as? Bool,
+            screenRecordingGranted: permissions?["screenRecordingGranted"] as? Bool,
             plannerProvider: provider,
             plannerModel: model,
             plannerReady: ready,

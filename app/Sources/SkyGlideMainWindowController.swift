@@ -214,7 +214,7 @@ final class SkyGlideMainWindowController: NSWindowController, NSWindowDelegate, 
     private let glassBackground = NSVisualEffectView()
     private let headerIconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "SkyGlide")
-    private let versionBadge = NSTextField(labelWithString: "v" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.9.1"))
+    private let versionBadge = NSTextField(labelWithString: "v" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.9.2"))
     private let subtitleLabel = NSTextField(labelWithString: "")
     private let localeToggleButton = GlassButton()
 
@@ -381,11 +381,14 @@ final class SkyGlideMainWindowController: NSWindowController, NSWindowDelegate, 
 
     func updateDaemonState(_ state: DaemonLifecycleState) {
         daemonState = state
+        fullStatus = nil
+        refreshPermissionPills()
         refreshStatusPills()
     }
 
     func updateFullStatus(_ status: StandaloneFullStatus?) {
         fullStatus = status
+        refreshPermissionPills()
         refreshStatusPills()
     }
 
@@ -938,12 +941,12 @@ final class SkyGlideMainWindowController: NSWindowController, NSWindowDelegate, 
     }
 
     private func refreshPermissionPills() {
-        let axOk = AXIsProcessTrusted()
+        let axOk = fullStatus?.accessibilityTrusted ?? AXIsProcessTrusted()
         axPill.configure(
             text: axOk ? strings.axTrusted : strings.axMissing,
             color: axOk ? AuroraPalette.emerald.nsColor : AuroraPalette.amber.nsColor
         )
-        let screenOk = CGPreflightScreenCaptureAccess()
+        let screenOk = fullStatus?.screenRecordingGranted ?? CGPreflightScreenCaptureAccess()
         screenPill.configure(
             text: screenOk ? strings.screenOk : strings.screenMissing,
             color: screenOk ? AuroraPalette.emerald.nsColor : AuroraPalette.amber.nsColor

@@ -461,6 +461,17 @@ impl Default for RuntimeConfig {
     }
 }
 
+pub fn is_bundled_engine() -> bool {
+    // On macOS current_exe() may report the CLI symlink instead of the actual binary.
+    std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .is_ok_and(|path| path.ends_with("Contents/Helpers/skyglide-daemon"))
+}
+
+pub fn is_standalone() -> bool {
+    std::env::var("SKYGLIDE_STANDALONE").as_deref() == Ok("1")
+}
+
 impl RuntimeConfig {
     pub fn from_env() -> Self {
         let mut cfg = Self::default();

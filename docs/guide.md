@@ -8,7 +8,7 @@ This guide covers every `skyglide` MCP operation, the single-line Action DSL, cr
 
 ## 1. Execution Modes · 三种执行模式
 
-Every mutating MCP call (`apply`, `act`, `task`, `workflow`) respects `mode` (defaulting to the plugin setting `defaultMode`, initially `preview`):
+Every mutating MCP call (`apply`, `act`, `task`, `workflow`) respects `mode` (defaulting to `agentDefaultMode`, initially `background`):
 
 | Mode | Behavior | 中文说明 |
 | --- | --- | --- |
@@ -20,14 +20,14 @@ Every mutating MCP call (`apply`, `act`, `task`, `workflow`) respects `mode` (de
 
 ## 2. MCP Tool Reference (`skyglide`)
 
-SkyGlide exposes one unified Streamable HTTP MCP tool named **`skyglide`** at `http://127.0.0.1:17420/mcp` (configurable via `port`).
+SkyGlide exposes one unified Streamable HTTP MCP tool named **`skyglide`** at `http://127.0.0.1:17441/mcp` for SkyGlide.app or `http://127.0.0.1:17420/mcp` for the plugin (configurable via `port`).
 
 | `op` | Layer | Purpose | Key Parameters |
 | --- | --- | --- | --- |
 | `observe` | Read | Snapshot a window's pruned AX tree, Blake3 `frame`, structured tables, and optional SoM-annotated PNG | `app`, `windowId`, `windowTitle`, `vision` (`bool`), `som` (`bool`), `maxNodes` |
 | `apply` | Layer 0 | Deterministic zero-LLM batch mutation (forms, checkboxes, menus, line replacements, submit + readback) | `app`, `windowId`, `mode`, `apply: { path, menu, enable, disable, fields, replacements, items, submit, until }` |
 | `act` | Layer 0 | Execute one or more explicit single-line DSL actions directly without invoking an LLM | `app`, `windowId`, `mode`, `actions: string[]`, `allowRisky` |
-| `task` | Layer 1/2 | Stream a natural-language goal through your signed-in Orca account (`agy` / `claude` / `codex` / `gemini`) or BYOK SSE, dispatching each line mid-stream with automatic SoM vision fallback | `goal`, `app`, `windowId`, `mode`, `maxRounds`, `allowRisky` |
+| `task` | Layer 1/2 | Stream a natural-language goal through your configured CLI (`agy` / `claude` / `codex` / `gemini`) or BYOK SSE, dispatching each line mid-stream with automatic SoM vision fallback | `goal`, `app`, `windowId`, `mode`, `maxRounds`, `allowRisky` |
 | `workflow` | Macro | Chain `observe`, `apply`, `act`, `task`, and `watch` across multiple apps/windows in 1 MCP call with variable extraction (`{{var}}`) and assertions | `mode`, `workflow: { name, stopOnError, steps: [...] }` |
 | `watch` | Event | Wait for an `AXObserver` state change (`frame` change, text appearing/disappearing) with zero blind polling | `app`, `windowId`, `untilText`, `timeoutMs` |
 | `status` | Control | Inspect daemon version, macOS Accessibility & Screen Recording permissions, active provider/account, warm session state, and pending approval | *(none)* |
@@ -139,6 +139,6 @@ Open the floating Voice Command panel via the sidebar **Voice Panel** button or 
 
 ## 6. Automated Binary Bootstrap & Offline Settings
 
-- **`autoDownloadBinaries`** (default `true`): Automatically downloads and SHA-256 verifies `skyglide-macos-arm64-v0.9.1.tar.gz` into `~/Library/Caches/orca-skyglide/bin/` when no matching binary exists locally.
+- **`autoDownloadBinaries`** (default `true`): Automatically downloads and SHA-256 verifies `skyglide-macos-arm64-v0.9.2.tar.gz` into `~/Library/Caches/orca-skyglide/bin/` when no matching binary exists locally.
 - **`daemonPath`**: Optional absolute path override (e.g., for custom/offline builds or air-gapped machines). Takes highest priority over cached and dev builds.
 - **Version Marker**: Bootstrapped bundles record `~/Library/Caches/orca-skyglide/bin/bundle-version.json` (`version`, `sha256`, `installedAt`). Local `make build-all` installs work alongside it seamlessly.

@@ -9,17 +9,16 @@ enum DaemonLifecycleState: Sendable, Equatable {
     case failed(String)
 }
 
-/// Manages the embedded or cached `skyglide-daemon` subprocess cleanly for the standalone macOS app.
-/// Picks a collision-free loopback port (so SkyGlide.app can coexist with Orca if both are open),
-/// generates a per-session random control token, and terminates the daemon cleanly on quit.
+/// The app owns its bundled child and stdin writer. The plugin owns a separate endpoint.
 @MainActor
 final class DaemonManager {
     private var process: Process?
     private var stderrPipe: Pipe?
+    private var parentPipe: Pipe?
     private var healthTask: Task<Void, Never>?
     private var isStopping = false
 
-    private(set) var port: Int
+    let port = 17441
     private(set) var controlToken: String
     private(set) var state: DaemonLifecycleState = .stopped
     private(set) var resolvedBinaryPath: String?
@@ -27,18 +26,20 @@ final class DaemonManager {
     var onStateChanged: (@MainActor (DaemonLifecycleState) -> Void)?
 
     init() {
-        self.port = Self.findAvailableLoopbackPort(preferred: 17420, range: 17420...17440)
         self.controlToken = Self.generateRandomHexToken(byteCount: 32)
     }
 
-    func start(settings: StandaloneSettings) {
+    func start(settings: StandaloneSettings, diagnostic: Bool = false) {
         stop()
         isStopping = false
-        port = Self.findAvailableLoopbackPort(preferred: 17420, range: 17420...17440)
+        guard Self.isPortFree(port) else {
+            updateState(.failed("SkyGlide standalone port 17441 is in use. Check for another copy or a custom plugin port."))
+            return
+        }
         controlToken = Self.generateRandomHexToken(byteCount: 32)
 
         guard let binaryURL = Self.locateDaemonBinary() else {
-            updateState(.failed("skyglide-daemon binary not found (run `make build-app`)"))
+            updateState(.failed("Bundled engine missing. Reinstall SkyGlide.app."))
             return
         }
         resolvedBinaryPath = binaryURL.path
@@ -59,6 +60,10 @@ final class DaemonManager {
         let existingPath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
         env["PATH"] = (extraPaths + [existingPath]).joined(separator: ":")
 
+        env["SKYGLIDE_STANDALONE"] = "1"
+        let cache = (env["HOME"] ?? NSHomeDirectory()) + "/Library/Caches/SkyGlide"
+        env["SKYGLIDE_MODELS_DIR"] = env["SKYGLIDE_MODELS_DIR"] ?? cache + "/models/asr"
+        env["SKYGLIDE_HANDOFFS_DIR"] = env["SKYGLIDE_HANDOFFS_DIR"] ?? cache + "/handoffs"
         env["SKYGLIDE_HOST"] = "127.0.0.1"
         env["SKYGLIDE_PORT"] = String(port)
         env["SKYGLIDE_CONTROL_TOKEN"] = controlToken
@@ -73,7 +78,7 @@ final class DaemonManager {
         if !settings.plannerModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             env["SKYGLIDE_PLANNER_MODEL"] = settings.plannerModel
         }
-        if let key = StandaloneKeychain.load(.plannerApiKey) {
+        if !diagnostic, let key = StandaloneKeychain.load(.plannerApiKey) {
             env["SKYGLIDE_PLANNER_API_KEY"] = key
         }
         env["SKYGLIDE_ENABLE_VISION_FALLBACK"] = settings.enableVisionFallback ? "1" : "0"
@@ -90,7 +95,7 @@ final class DaemonManager {
         if !settings.speechModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             env["SKYGLIDE_SPEECH_MODEL"] = settings.speechModel
         }
-        if let key = StandaloneKeychain.load(.speechApiKey) {
+        if !diagnostic, let key = StandaloneKeychain.load(.speechApiKey) {
             env["SKYGLIDE_SPEECH_API_KEY"] = key
         }
 
@@ -107,15 +112,23 @@ final class DaemonManager {
             env["SKYGLIDE_REALTIME_VOICE"] = settings.realtimeVoice
         }
         env["SKYGLIDE_REALTIME_AUDIO_OUTPUT"] = settings.realtimeAudioOutput ? "1" : "0"
-        if let key = StandaloneKeychain.load(.realtimeApiKey) {
+        if !diagnostic, let key = StandaloneKeychain.load(.realtimeApiKey) {
             env["SKYGLIDE_REALTIME_API_KEY"] = key
         }
 
+        if diagnostic {
+            env["SKYGLIDE_AUTO_PREWARM"] = "0"
+            env["SKYGLIDE_AGY_BIN"] = "/dev/null"
+        }
         proc.environment = env
+        // Finder launches with stdin at EOF. Give the watchdog its own pipe, as the plugin does.
+        let parent = Pipe()
+        proc.standardInput = parent
+        self.parentPipe = parent
 
         let pipe = Pipe()
         proc.standardError = pipe
-        proc.standardOutput = Pipe()
+        proc.standardOutput = FileHandle.nullDevice
         pipe.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
             if !data.isEmpty, let line = String(data: data, encoding: .utf8) {
@@ -127,7 +140,8 @@ final class DaemonManager {
         proc.terminationHandler = { [weak self] terminated in
             let code = terminated.terminationStatus
             Task { @MainActor [weak self] in
-                guard let self, !self.isStopping else { return }
+                guard let self, !self.isStopping, self.process === terminated else { return }
+                self.stop()
                 self.updateState(.failed("skyglide-daemon exited (code \(code))"))
             }
         }
@@ -137,6 +151,7 @@ final class DaemonManager {
             self.process = proc
             startHealthPoll(expectedPort: port)
         } catch {
+            stop()
             updateState(.failed("Failed to launch daemon: \(error.localizedDescription)"))
         }
     }
@@ -145,6 +160,8 @@ final class DaemonManager {
         isStopping = true
         healthTask?.cancel()
         healthTask = nil
+        try? parentPipe?.fileHandleForWriting.close()
+        parentPipe = nil
         stderrPipe?.fileHandleForReading.readabilityHandler = nil
         stderrPipe = nil
         if let proc = process {
@@ -182,6 +199,7 @@ final class DaemonManager {
                         let expected = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
                         guard let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                               body["service"] as? String == "skyglide-daemon",
+                              body["standalone"] as? Bool == true,
                               let ver = body["version"] as? String, ver == expected,
                               let pid = body["pid"] as? Int32, pid == self.process?.processIdentifier else {
                             self.stop()
@@ -197,6 +215,7 @@ final class DaemonManager {
                 try? await Task.sleep(nanoseconds: 150_000_000)
             }
             if !Task.isCancelled {
+                self.stop()
                 self.updateState(.failed("Timed out waiting for skyglide-daemon on :\(expectedPort)"))
             }
         }
@@ -211,48 +230,8 @@ final class DaemonManager {
     // MARK: - Binary Discovery & Network Helpers
 
     static func locateDaemonBinary() -> URL? {
-        let fm = FileManager.default
-        var candidates: [URL] = []
-
-        // 1. Bundled inside SkyGlide.app/Contents/Helpers/skyglide-daemon
-        let bundleURL = Bundle.main.bundleURL
-        candidates.append(bundleURL.appendingPathComponent("Contents/Helpers/skyglide-daemon"))
-        candidates.append(bundleURL.appendingPathComponent("Contents/MacOS/skyglide-daemon"))
-
-        // 2. Shared user cache (~/.Library/Caches/orca-skyglide/bin/skyglide-daemon)
-        candidates.append(
-            fm.homeDirectoryForCurrentUser
-                .appendingPathComponent("Library/Caches/orca-skyglide/bin/skyglide-daemon")
-        )
-
-        // 3. Repo development paths relative to app bundle
-        let bundleParent = bundleURL.deletingLastPathComponent()
-        candidates.append(bundleParent.appendingPathComponent("skyglide-daemon"))
-        candidates.append(
-            bundleParent
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
-                .appendingPathComponent("daemon/target/release/skyglide-daemon")
-        )
-
-        for candidate in candidates {
-            if fm.isExecutableFile(atPath: candidate.path) {
-                return candidate
-            }
-        }
-        return nil
-    }
-
-    static func findAvailableLoopbackPort(preferred: Int, range: ClosedRange<Int>) -> Int {
-        if isPortFree(preferred) {
-            return preferred
-        }
-        for candidate in range where candidate != preferred {
-            if isPortFree(candidate) {
-                return candidate
-            }
-        }
-        return preferred
+        let url = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/skyglide-daemon")
+        return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
     }
 
     private static func isPortFree(_ port: Int) -> Bool {

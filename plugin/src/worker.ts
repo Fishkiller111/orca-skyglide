@@ -790,7 +790,7 @@ function isManagedCliSymlink(cliPath: string): boolean {
     const st = lstatSync(cliPath)
     if (!st.isSymbolicLink()) return false
     const target = readlinkSync(cliPath)
-    return target.endsWith('skyglide-daemon')
+    return target.endsWith('skyglide-daemon') && !target.endsWith('/Contents/Helpers/skyglide-daemon')
   } catch {
     return false
   }
@@ -885,6 +885,9 @@ export function installSkillLink(daemonPath?: string | null): SkillStatus {
   }
 
   if (existingIsSymlink) {
+    if (readlinkSync(linkedPath).endsWith('/Contents/Resources/skills/skyglide')) {
+      return { ...readSkillStatus(), conflict: 'Skill managed by SkyGlide.app' }
+    }
     unlinkSync(linkedPath)
   }
   symlinkSync(sourcePath, linkedPath, 'dir')
@@ -928,6 +931,9 @@ export function uninstallSkillLink(): SkillStatus {
         ...readSkillStatus(),
         conflict: `Refusing to remove non-symlink path at ${linkedPath}`
       }
+    }
+    if (readlinkSync(linkedPath).endsWith('/Contents/Resources/skills/skyglide')) {
+      return { ...readSkillStatus(), conflict: 'Skill managed by SkyGlide.app' }
     }
     unlinkSync(linkedPath)
   } catch {
@@ -1136,6 +1142,7 @@ async function isPortFree(port: number): Promise<boolean> {
 }
 
 interface HealthProbeResult {
+  standalone?: boolean
   busy?: boolean
   reachable: boolean
   isSkyGlideDaemon: boolean
@@ -1156,7 +1163,7 @@ async function probeDaemonHealth(port: number, timeoutMs = 500): Promise<HealthP
       typeof body?.pid === 'number' && Number.isInteger(body.pid) && body.pid > 1
         ? body.pid
         : null
-    return { reachable: true, isSkyGlideDaemon: isSkyGlide, busy: body?.busy === true, pid }
+    return { reachable: true, isSkyGlideDaemon: isSkyGlide, standalone: body?.standalone === true, busy: body?.busy === true, pid }
   } catch {
     return { reachable: false, isSkyGlideDaemon: false, pid: null }
   }
@@ -1198,6 +1205,9 @@ export async function reclaimStaleDaemon(
   const recordedPid = readPidFile(pidPath)
 
   const health = await probeDaemonHealth(port, 500)
+  if ((health.isSkyGlideDaemon && health.standalone) || (port === 17441 && !health.reachable && !(await isPortFree(port)))) {
+    return { status: 'occupied_by_other', reclaimedPids: [], error: 'SkyGlide.app owns this port. Choose another plugin port.' }
+  }
   if (health.isSkyGlideDaemon && health.busy) {
     return { status: 'occupied_by_other', reclaimedPids: [], error: 'SkyGlide has active work. Upgrade deferred.' }
   }

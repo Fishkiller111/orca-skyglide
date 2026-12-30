@@ -12,8 +12,8 @@ final class SkyGlideStandaloneAppDelegate: NSObject, NSApplicationDelegate {
 
     private let windowGlowOverlay: WindowGlowOverlayController
     private let pointerOverlay: PointerOverlayController
-    private let statusHud: StatusHudPanelController
-    private let approvalHud: ApprovalHudPanelController
+    private var statusHud: StatusHudPanelController!
+    private var approvalHud: ApprovalHudPanelController!
     private var voicePanel: VoicePanelController
     private var stopMonitor: GlobalStopMonitor?
     private var hotkeyMonitor: GlobalHotkeyMonitor?
@@ -42,16 +42,17 @@ final class SkyGlideStandaloneAppDelegate: NSObject, NSApplicationDelegate {
 
         self.windowGlowOverlay = WindowGlowOverlayController(locale: loaded.locale)
         self.pointerOverlay = PointerOverlayController()
-        self.statusHud = StatusHudPanelController(locale: loaded.locale) { [weak apiClient] in
-            guard let apiClient else { return }
-            Task { await apiClient.stop(reason: "HUD Stop button clicked") }
-        }
-        self.approvalHud = ApprovalHudPanelController(locale: loaded.locale) { [weak apiClient] approvalId, decision in
-            guard let apiClient else { return }
-            Task { await apiClient.respondApproval(approvalId: approvalId, decision: decision) }
-        }
         self.voicePanel = VoicePanelController(client: apiClient, locale: loaded.locale)
         super.init()
+        // Resolve the current client at action time. Restart rotates the control token.
+        self.statusHud = StatusHudPanelController(locale: settings.locale) { [weak self] in
+            guard let client = self?.overlayClient else { return }
+            Task { await client.stop(reason: "HUD Stop button clicked") }
+        }
+        self.approvalHud = ApprovalHudPanelController(locale: settings.locale) { [weak self] approvalId, decision in
+            guard let client = self?.overlayClient else { return }
+            Task { await client.respondApproval(approvalId: approvalId, decision: decision) }
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -82,7 +83,7 @@ final class SkyGlideStandaloneAppDelegate: NSObject, NSApplicationDelegate {
         }
         self.hotkeyMonitor = hotkey
 
-        // Start embedded/cached skyglide-daemon
+        // Start embedded skyglide-daemon
         daemonManager.onStateChanged = { [weak self] state in
             guard let self else { return }
             self.mainWindow.updateDaemonState(state)
@@ -438,6 +439,23 @@ final class SkyGlideStandaloneAppDelegate: NSObject, NSApplicationDelegate {
 struct SkyGlideStandaloneEntry {
     @MainActor
     static func main() {
+        if CommandLine.arguments.dropFirst().first == "--check-engine" {
+            // CLI-only smoke test for the installed bundle, without opening UI or reading keys.
+            let manager = DaemonManager()
+            manager.start(settings: StandaloneSettings(), diagnostic: true)
+            let deadline = Date().addingTimeInterval(12)
+            while manager.state == .starting && Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            }
+            let result = manager.state
+            manager.stop()
+            guard case .running(let port, let version) = result else {
+                fputs("SkyGlide engine check failed: \(result)\n", stderr)
+                exit(1)
+            }
+            print("SkyGlide \(version) standalone engine OK on :\(port) (stopped)")
+            return
+        }
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         let delegate = SkyGlideStandaloneAppDelegate()

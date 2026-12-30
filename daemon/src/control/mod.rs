@@ -301,6 +301,7 @@ async fn health_handler(State(engine): State<Arc<SkyGlideEngine>>) -> impl IntoR
         Json(json!({
             "ok": true,
             "service": "skyglide-daemon",
+            "standalone": crate::config::is_standalone(),
             "busy": busy,
             "version": env!("CARGO_PKG_VERSION"),
             "pid": std::process::id()

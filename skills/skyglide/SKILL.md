@@ -5,7 +5,7 @@ description: Dual-Track Skydive-edition macOS Computer-Use (CUA) + Bidirectional
 
 # SkyGlide — Dual-Track Multi-Lane Background CUA & Active Voice Co-Pilot
 
-Prefer the direct MCP tool `skyglide` (`http://127.0.0.1:17420/mcp`); fall back to `~/.local/bin/skyglide` (or `~/Library/Caches/orca-skyglide/bin/skyglide-daemon cli ...`) only when MCP is unavailable.
+Prefer the direct `skyglide` MCP tool. Keep SkyGlide.app running for standalone `http://127.0.0.1:17441/mcp` or use the Orca plugin endpoint (default `http://127.0.0.1:17420/mcp`). If MCP is unavailable, use the matching `~/.local/bin/skyglide`, `/Applications/SkyGlide.app/Contents/Helpers/skyglide-daemon cli` (also under `~/Applications`), or plugin-only `~/Library/Caches/orca-skyglide/bin/skyglide-daemon cli`. Keep one endpoint per task. Stop on denial or failure. Only the optional Orca agent bridge needs Orca.
 
 ## 1. Dual-Track Mode Contract (Strict No-Foreground Default for Agents)
 

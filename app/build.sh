@@ -82,27 +82,21 @@ echo "[app] Compiling standalone SkyGlide.app ($TARGET)..."
   "$APP_SOURCES/SkyGlideMainWindowController.swift" \
   "$APP_SOURCES/StandaloneMain.swift"
 
-# Bundle skyglide-daemon inside SkyGlide.app/Contents/Helpers/ if available
-DAEMON_CANDIDATES=(
-  "$REPO_ROOT/daemon/target/release/skyglide-daemon"
-  "$HOME/Library/Caches/orca-skyglide/bin/skyglide-daemon"
-  "/Users/$(whoami)/Library/Caches/orca-skyglide/bin/skyglide-daemon"
-)
-BUNDLED_DAEMON=0
-for cand in "${DAEMON_CANDIDATES[@]}"; do
-  if [[ -x "$cand" && "$("$cand" --version)" == "skyglide-daemon $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$SCRIPT_DIR/Info.plist")" ]]; then
-    echo "[app] Bundling skyglide-daemon from $cand..."
-    cp "$cand" "$BUILD_APP/Contents/Helpers/skyglide-daemon"
-    chmod 0755 "$BUILD_APP/Contents/Helpers/skyglide-daemon"
-    codesign --force --sign - "$BUILD_APP/Contents/Helpers/skyglide-daemon"
-    BUNDLED_DAEMON=1
-    break
-  fi
-done
-if [[ "$BUNDLED_DAEMON" -eq 0 ]]; then
+# Never ship a stale or machine-specific cache binary.
+DAEMON="$REPO_ROOT/daemon/target/release/skyglide-daemon"
+VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$SCRIPT_DIR/Info.plist")"
+if [[ ! -x "$DAEMON" || "$("$DAEMON" --version)" != "skyglide-daemon $VERSION" ]]; then
   echo "[app] Matching daemon required. Run make build-daemon." >&2
   exit 1
 fi
+install -m 755 "$DAEMON" "$BUILD_APP/Contents/Helpers/skyglide-daemon"
+codesign --force --sign - "$BUILD_APP/Contents/Helpers/skyglide-daemon"
+RES="$BUILD_APP/Contents/Resources"
+mkdir -p "$RES/skills/skyglide" "$RES/adapters/doubao/skyglide/scripts" "$RES/scripts"
+cp "$REPO_ROOT"/skills/skyglide/{SKILL,REFERENCE}.md "$RES/skills/skyglide/"
+cp "$REPO_ROOT/adapters/doubao/skyglide/SKILL.md" "$RES/adapters/doubao/skyglide/"
+cp "$REPO_ROOT"/adapters/doubao/skyglide/scripts/{observe.py,recognize.swift} "$RES/adapters/doubao/skyglide/scripts/"
+cp "$REPO_ROOT/scripts/install-skill.sh" "$RES/scripts/"
 
 echo "[app] Ad-hoc signing $BUILD_APP..."
 codesign --force --deep --sign - "$BUILD_APP"

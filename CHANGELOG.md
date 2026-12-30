@@ -5,6 +5,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ---
 
+## [0.9.2] — 2026-12-30
+
+- SkyGlide.app build 93 keeps its child alive across Finder-style stdin EOF, checks its identity and reconnects stop/approval controls after restart. The standalone MCP endpoint is `http://127.0.0.1:17441/mcp`. The plugin retains port 17420.
+- Bundled CLI and skills work without an Orca cache or account discovery. Added the Doubao Work skill, read-only Python observation helper, optional Swift Vision OCR and `--doubao` installer.
+- 独立版修复启动即退出和软链接误连插件的问题。安装后请将独立版 MCP 改为 17441，保留插件原端口。豆包技能和两个助手随 App 提供。
+
 ## [0.9.1] — 2026-12-25
 
 Core architecture performance, execution evidence reliability, and Chinese browser workflow fixes across `skyglide-daemon`, `SkyGlide Overlay.app`, `SkyGlide.app` (build 92), and the Orca plugin (`v0.9.1`).

@@ -6,6 +6,8 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readlinkSync,
+  symlinkSync,
   rmSync,
   writeFileSync
 } from 'node:fs'
@@ -31,14 +33,14 @@ import type { SkyGlideStateSnapshot } from '../src/protocol.ts'
 function sampleState(overrides: Partial<SkyGlideStateSnapshot> = {}): SkyGlideStateSnapshot {
   return {
     daemonState: 'running',
-    daemonVersion: '0.9.1',
+    daemonVersion: '0.9.2',
     daemonPath: '/tmp/skyglide-daemon',
     overlayState: 'running',
     overlayPath: '/tmp/SkyGlideOverlay',
     bootstrapState: {
       status: 'ready',
-      installedVersion: '0.9.1',
-      expectedVersion: '0.9.1',
+      installedVersion: '0.9.2',
+      expectedVersion: '0.9.2',
       error: null
     },
     skillStatus: {
@@ -320,7 +322,7 @@ describe('SkyGlide worker', () => {
 
       // v1.0 retryBootstrap handler responds cleanly in test mode
       const bsRes = await w.request('skyglide.retryBootstrap', { force: false })
-      assert.equal(bsRes.bootstrapState.expectedVersion, '0.9.1')
+      assert.equal(bsRes.bootstrapState.expectedVersion, '0.9.2')
 
       // v1.1 voice preset RPCs persist voicePresetId & speechLanguage in storage:own
       const presets = await w.request('skyglide.getVoicePresets', { refresh: false, lang: 'zh-CN' })
@@ -525,6 +527,18 @@ describe('SkyGlide worker', () => {
       const removed = await w.request('skyglide.uninstallSkill', {})
       assert.equal(removed.installed, false)
       assert.equal(existsSync(removed.linkedPath), false)
+
+      const appSkill = join(tmpRoot, 'SkyGlide.app/Contents/Resources/skills/skyglide')
+      const appCli = join(tmpRoot, 'SkyGlide.app/Contents/Helpers/skyglide-daemon')
+      mkdirSync(tempBinDir, { recursive: true })
+      symlinkSync(appSkill, installed.linkedPath)
+      symlinkSync(appCli, installed.cliPath)
+      await w.request('skyglide.installSkill', {})
+      await w.request('skyglide.uninstallSkill', {})
+      assert.equal(readlinkSync(installed.linkedPath), appSkill)
+      assert.equal(readlinkSync(installed.cliPath), appCli)
+      rmSync(installed.linkedPath)
+      rmSync(installed.cliPath)
 
       // Refuses to overwrite an existing non-symlink directory
       mkdirSync(join(tempSkillsDir, 'skyglide'), { recursive: true })
@@ -1129,7 +1143,7 @@ describe('SkyGlide panel (v1.2 Skydive 3-View UI)', () => {
               status: 'error',
               stage: 'error',
               installedVersion: null,
-              expectedVersion: '0.9.1',
+              expectedVersion: '0.9.2',
               error: 'Network timeout while fetching SHA256SUMS.txt'
             }
           }),
@@ -1141,8 +1155,8 @@ describe('SkyGlide panel (v1.2 Skydive 3-View UI)', () => {
               status: 'ready',
               stage: 'ready',
               percent: 100,
-              installedVersion: '0.9.1',
-              expectedVersion: '0.9.1',
+              installedVersion: '0.9.2',
+              expectedVersion: '0.9.2',
               error: null
             }
           })
@@ -1165,7 +1179,7 @@ describe('SkyGlide panel (v1.2 Skydive 3-View UI)', () => {
           stage: 'downloading_archive',
           percent: 55,
           installedVersion: null,
-          expectedVersion: '0.9.1',
+          expectedVersion: '0.9.2',
           error: null
         }
       })
@@ -1181,7 +1195,7 @@ describe('SkyGlide panel (v1.2 Skydive 3-View UI)', () => {
           status: 'error',
           stage: 'error',
           installedVersion: null,
-          expectedVersion: '0.9.1',
+          expectedVersion: '0.9.2',
           error: 'Checksum mismatch'
         }
       })
@@ -2082,7 +2096,7 @@ const server = http.createServer((req, res) => {
   const url = new URL(req.url || '/', 'http://127.0.0.1');
   if (url.pathname === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, service: 'skyglide-daemon', version: '0.9.1', pid: process.pid }));
+    res.end(JSON.stringify({ ok: true, service: 'skyglide-daemon', version: '0.9.2', standalone: process.env.SKYGLIDE_STANDALONE === '1', pid: process.pid }));
     return;
   }
   const auth = req.headers.authorization || '';
@@ -2142,7 +2156,7 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/status') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
-      version: '0.9.1',
+      version: '0.9.2',
       uptimeMs: 50,
       permissions: { accessibilityTrusted: true, screenRecordingGranted: true, platform: 'macos' },
       config: {
@@ -2244,6 +2258,27 @@ server.listen(port, '127.0.0.1');
 }
 
 describe('SkyGlide daemon lifecycle & stale-port self-healing', () => {
+  test('leaves a standalone engine alone even when the configured plugin port collides', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'skyglide-standalone-'))
+    const binary = join(dir, 'skyglide-daemon')
+    writeFakeSkyGlideDaemonScript(binary)
+    const port = await pickFreePort()
+    const child = spawn(binary, [], {
+      stdio: 'ignore',
+      env: { ...process.env, SKYGLIDE_PORT: String(port), SKYGLIDE_STANDALONE: '1' }
+    })
+    try {
+      await waitForHttpOk(`http://127.0.0.1:${port}/health`)
+      const result = await worker.reclaimStaleDaemon(port)
+      assert.equal(result.status, 'occupied_by_other')
+      assert.equal(result.reclaimedPids.length, 0)
+      assert.equal((await waitForHttpOk(`http://127.0.0.1:${port}/health`)).pid, child.pid)
+    } finally {
+      child.kill()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test('reclaims an orphaned skyglide-daemon holding the port and boots fresh daemon to running state', async () => {
     const prevNoSpawn = process.env.SKYGLIDE_NO_SPAWN
     const prevPidDir = process.env.SKYGLIDE_PID_DIR

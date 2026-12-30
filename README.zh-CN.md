@@ -31,7 +31,7 @@
 </p>
 
 > [!NOTE]
-> **最新版本 — `v0.9.1`（Orca 插件二进制包）与 `standalone-v0.9.1`（macOS 独立客户端，构建号 92）**：整合了双轨多通道后台执行引擎、Skydive 极光液态玻璃界面、4 协议云端全双工实时语音、本地 Apple Metal Whisper / `Qwen3-ASR`、独立版 `SkyGlide.app`，以及 `0.9.1` 可靠性与性能修复（执行证据与结束标记分离、按会话复用规划进程、中文快捷路径、系统窗口号精确匹配、有界回读校验与失败原因保留）。在迈向 `1.0.0` 正式版前，接口与视觉细节可能持续打磨。
+> **0.9.2 · 构建 93**　独立版内置引擎、通用 Skill 和豆包工作专用 Skill。只需运行 SkyGlide.app，无需安装或启动 Orca。
 
 ---
 
@@ -99,7 +99,7 @@ SkyGlide 将**面向人的前台语音编排**与**面向 Agent 的后台多通�
 
 ## 通用 `/skyglide` 技能与 MCP / CLI 速查
 
-可在 **Orca**、**Antigravity**、**Claude Code**、**Codex** 与 **Gemini CLI** 中直接调用 Streamable HTTP MCP（`http://127.0.0.1:17420/mcp`）或内置零依赖 `skyglide` CLI。
+可在 **Orca**、**Antigravity**、**Claude Code**、**Codex** 与 **Gemini CLI** 中直接调用 Streamable HTTP MCP（独立版端口 `17441`，插件端口 `17420`）或内置零依赖 `skyglide` CLI。
 
 | MCP `op` | CLI 等价命令 | 默认模式 | 用途 |
 | --- | --- | --- | --- |
@@ -146,27 +146,43 @@ make bench
 ## 快速开始
 
 ### 1. 在 Orca 中安装（预编译 Apple Silicon 安装包）或下载独立客户端
-- **macOS 独立客户端（无需安装 Orca）**：前往 [`standalone-v0.9.1`](https://github.com/Fishkiller111/orca-skyglide/releases/tag/standalone-v0.9.1) 下载 `SkyGlide-standalone-v0.9.1-macos-arm64.dmg`，核对 `SHA256SUMS.txt` 后将 `SkyGlide.app` 拖入“应用程序”（临时签名，未经 Apple 公证）。
+- **macOS 独立客户端（无需安装 Orca）**：前往 [`standalone-v0.9.2`](https://github.com/Fishkiller111/orca-skyglide/releases/tag/standalone-v0.9.2) 下载 `SkyGlide-standalone-v0.9.2-macos-arm64.dmg`，核对 `SHA256SUMS.txt` 后将 `SkyGlide.app` 拖入“应用程序”（临时签名，未经 Apple 公证）。
 - **Orca 插件**：打开 **Orca → Plugins → Install Plugin**，填入 `https://github.com/Fishkiller111/orca-skyglide`（或直接加载本地 `./plugin`）。
-- 首次启用时自动从 [`v0.9.1`](https://github.com/Fishkiller111/orca-skyglide/releases/tag/v0.9.1) 下载并 SHA-256 校验 `skyglide-macos-arm64-v0.9.1.tar.gz` 至 `~/Library/Caches/orca-skyglide/bin/`，无需本机安装 Rust 或 Swift 工具链。
+- 仅 Orca 插件首次启用时自动从 [`v0.9.2`](https://github.com/Fishkiller111/orca-skyglide/releases/tag/v0.9.2) 下载并 SHA-256 校验 `skyglide-macos-arm64-v0.9.2.tar.gz` 至 `~/Library/Caches/orca-skyglide/bin/`，无需本机安装 Rust 或 Swift 工具链。
+
+#### 独立版安装与旧版迁移
+
+1. 将 App 放到固定目录再打开。等状态显示 `:17441`。关窗口会保留菜单栏服务，退出 App 会停止服务。重新打开后，客户端可用同一地址重连。端口冲突时检查重复运行的副本和插件自定义端口。
+2. 在宿主中添加 Streamable HTTP MCP，工具名为 `skyglide`，地址为 `http://127.0.0.1:17441/mcp`。旧版插件的默认地址仍是 `http://127.0.0.1:17420/mcp`。迁移时删除指向旧端口的 `SKYGLIDE_MCP_URL` 或改为新地址，整个任务使用同一个服务。
+3. 以下命令安装豆包工作专用 Skill（含两个只读助手），并仅显示版本和权限。若装在个人应用程序目录，将第一行改成 `APP="$HOME/Applications/SkyGlide.app"`。
+
+```sh
+APP=/Applications/SkyGlide.app
+bash "$APP/Contents/Resources/scripts/install-skill.sh" --doubao
+"$APP/Contents/Helpers/skyglide-daemon" cli --port 17441 status | python3 -c 'import sys,json; s=json.load(sys.stdin); print(s["version"],s["permissions"])'
+```
+
+也可下载[豆包专用 Skill ZIP](https://github.com/Fishkiller111/orca-skyglide/releases/download/standalone-v0.9.2/skyglide-doubao-v0.9.2.zip)，解压整个文件夹到宿主技能目录。豆包工作请用本地电脑模式，重新加载 `/skyglide-doubao`。安装器将技能链接至 `~/.agents/skills/skyglide-doubao`，也支持 `--skills-dir`。如有旧目录或其他链接，先移到技能目录外备份。去掉 `--doubao` 可另装通用 Skill 和 `~/.local/bin/skyglide`，此操作可将旧插件缓存链接切换到 App。用原命令加 `--status` 检查，或加 `--uninstall` 解除链接。只读助手与上述状态筛选需要 Python 3，可选本机 OCR 需要 Swift 和 Vision。下载源码时也可用 `bash scripts/install-skill.sh --doubao`。
+
+状态、观察和指定动作无需模型账号。自动规划、云端语音按需配置，旧插件的密钥和语音模型不会自动迁移。只有 Orca 插件面板和 `agents`、`handoff`、`agent_read` 等 Orca 会话操作需要 Orca。退出独立版后可用 `"$APP/Contents/MacOS/SkyGlide" --check-engine` 单独检查内置引擎，检查完自动停止。
 
 ### 2. 从源码构建（macOS 15+ · Apple Silicon）
 ```sh
 git clone https://github.com/Fishkiller111/orca-skyglide.git
 cd orca-skyglide
-make build-all
+make build-app  # dist/SkyGlide.app
 ```
-将编译 Release 版 Rust 守护进程（`skyglide-daemon`）与零依赖 Swift 6 叠加层（`SkyGlide Overlay.app`），完成严格 ad-hoc 签名并原子安装至 `~/Library/Caches/orca-skyglide/bin/`。
+使用 `python3 scripts/test-standalone.py` 可在独立版退出后检查包内引擎和模拟窗口。可选的 `make build-all` 将编译 Release 版 Rust 守护进程（`skyglide-daemon`）与零依赖 Swift 6 叠加层（`SkyGlide Overlay.app`），完成严格 ad-hoc 签名并原子安装至 `~/Library/Caches/orca-skyglide/bin/`。
 
 ### 3. 安装通用 `/skyglide` 技能
 ```sh
 bash scripts/install-skill.sh
 ```
-也可在 **SkyGlide → Settings → System** 中一键安装或卸载。
+Orca 插件用户也可在 **SkyGlide → Settings → System** 中一键安装或卸载。
 
 ### 4. macOS 权限清单
-- **辅助功能（Accessibility）** *（必需）*：`系统设置 → 隐私与安全性 → 辅助功能` → 开启 **Orca**（使用 CLI 时同时开启终端）。
-- **录屏与系统录音（Screen Recording）** *（可选，用于 Vision / SoM / Handoff 截图）*：开启 **Orca** 后重启应用生效。
+- **辅助功能（Accessibility）** *（必需）*：`系统设置 → 隐私与安全性 → 辅助功能` → 独立版授权 **SkyGlide**，插件版授权 **Orca**。直接在终端运行服务时按系统提示授权。
+- **录屏与系统录音（Screen Recording）** *（可选，用于 Vision / SoM / Handoff 截图）*：给对应应用授权并退出重开。升级后按系统提示复核权限。
 - **麦克风（Microphone）** *（按需懒加载，仅语音模式）*：启动或重载时绝不申请；仅在你点击 **进入 SkyGlide 模式** / 解除静音时触发。
 
 ---
@@ -177,7 +193,7 @@ bash scripts/install-skill.sh
 - **严格不抢前台契约**：后台 `observe` / `apply` / `act` / `task` / `workflow` 绝不抢占键盘焦点、绝不挪动物理鼠标、绝不弹出光晕边框或 HUD。
 - **失联即拦截风险确认 HUD**：涉及删除、发送、支付、转账等高危词与危险快捷键（如 `cmd+q`）时，自动暂停在琥珀色毛玻璃确认卡片（`Return` 仅允许本次 / `Esc` 拒绝）；无 UI 订阅者时强制失败关闭（fail-closed），密码框（`AXSecureTextField`）无条件硬拒。
 - **一键人类接管**：任意位置连按两次 **`Esc`（450&nbsp;ms 内）**、点击悬浮 HUD 的 **停止** 按钮，或直接移动物理鼠标（`yieldOnMouseMove`）即可立即中止。
-- **回环鉴权与钥匙串隔离**：所有控制接口仅监听 `127.0.0.1` 并由每次启动随机生成的 192 位 `SKYGLIDE_CONTROL_TOKEN` 鉴权。API Key 加密保存于系统钥匙串（Orca `secrets:own`），绝不传入 Swift 进程或写入日志。
+- **回环鉴权与钥匙串隔离**：服务仅监听本机。管理接口使用临时令牌，MCP 仅供可信本机客户端使用。独立版使用自己的系统钥匙串，插件使用 Orca `secrets:own`。
 
 ---
 

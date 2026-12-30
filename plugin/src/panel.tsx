@@ -88,7 +88,7 @@ const INITIAL_STATE: SkyGlideStateSnapshot = {
   bootstrapState: {
     status: 'idle',
     installedVersion: null,
-    expectedVersion: '0.9.1',
+    expectedVersion: '0.9.2',
     error: null
   },
   skillStatus: null,

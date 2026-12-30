@@ -3,6 +3,7 @@ use serde_json::{Map, Value, json};
 use std::path::Path;
 use std::time::Duration;
 
+const STANDALONE_MCP_URL: &str = "http://127.0.0.1:17441/mcp";
 pub const DEFAULT_MCP_URL: &str = "http://127.0.0.1:17420/mcp";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,7 +67,7 @@ pub fn usage_text() -> &'static str {
      (or: skyglide-daemon cli [GLOBAL OPTIONS] <COMMAND> [ARGS])\n\
      \n\
      Global options:\n\
-       --url <URL>     MCP endpoint URL (default: $SKYGLIDE_MCP_URL or http://127.0.0.1:17420/mcp)\n\
+       --url <URL>     MCP endpoint URL (default: $SKYGLIDE_MCP_URL or loopback /mcp on 17441 for the app, 17420 for the plugin)\n\
        --port <PORT>   Daemon loopback port shorthand (sets http://127.0.0.1:<PORT>/mcp)\n\
        --compact       Print compact single-line JSON output\n\
        -h, --help      Show this help message\n\
@@ -1369,9 +1370,35 @@ pub async fn execute_cli(inv: &CliInvocation) -> Result<String, CliError> {
 
     let client = reqwest::Client::builder()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(60))
         .build()
         .map_err(|e| CliError::Runtime(format!("failed to build HTTP client: {e}")))?;
+
+    if inv.url == STANDALONE_MCP_URL {
+        // Never route a standalone action to an unrelated listener or a plugin after quit.
+        let unavailable = || {
+            CliError::Runtime(
+                "Open the matching SkyGlide.app and wait for its engine on 127.0.0.1:17441".into(),
+            )
+        };
+        let health: Value = client
+            .get("http://127.0.0.1:17441/health")
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(|_| unavailable())?
+            .json()
+            .await
+            .map_err(|_| unavailable())?;
+        if health["service"] != "skyglide-daemon"
+            || health["standalone"] != true
+            || health["version"] != env!("CARGO_PKG_VERSION")
+        {
+            return Err(unavailable());
+        }
+    }
 
     let rpc_body = json!({
         "jsonrpc": "2.0",
@@ -1494,8 +1521,18 @@ pub async fn execute_cli(inv: &CliInvocation) -> Result<String, CliError> {
 }
 
 pub async fn run_cli(args: &[String]) -> i32 {
-    let default_url =
-        std::env::var("SKYGLIDE_MCP_URL").unwrap_or_else(|_| DEFAULT_MCP_URL.to_string());
+    let bundled = crate::config::is_bundled_engine();
+    let default_url = std::env::var("SKYGLIDE_MCP_URL")
+        .ok()
+        .filter(|url| !url.trim().is_empty())
+        .unwrap_or_else(|| {
+            if bundled {
+                STANDALONE_MCP_URL
+            } else {
+                DEFAULT_MCP_URL
+            }
+            .to_string()
+        });
     let inv = match parse_cli_args(args, &default_url) {
         Ok(i) => i,
         Err(e) => {

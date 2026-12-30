@@ -126,7 +126,11 @@ async fn discover_accounts_inner(
     cfg: &PlannerConfig,
     include_models: bool,
 ) -> AccountsDiscoverySnapshot {
-    let orca_info = query_orca_accounts(cfg.orca_bin.as_deref()).await;
+    let orca_info = if crate::config::is_standalone() || crate::config::is_bundled_engine() {
+        OrcaAccountsInfo::default()
+    } else {
+        query_orca_accounts(cfg.orca_bin.as_deref()).await
+    };
 
     let (antigravity, claude, codex, gemini) = tokio::join!(
         discover_antigravity(cfg.agy_bin.as_deref(), &orca_info, include_models),

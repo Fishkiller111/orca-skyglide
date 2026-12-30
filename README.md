@@ -31,7 +31,7 @@
 </p>
 
 > [!NOTE]
-> **Latest Release — `v0.9.1` (Orca Plugin Bundle) & `standalone-v0.9.1` (Standalone macOS App, build 92)**: Consolidates the Dual-Track Background Multi-Lane engine, Skydive Aurora Liquid Glass UI, 4-dialect Cloud Live Voice, local Apple Metal Whisper / `Qwen3-ASR`, standalone `SkyGlide.app`, and `0.9.1` reliability/latency fixes (evidence-separated task status, session-scoped planner reuse, Chinese quick paths, exact system-window matching, bounded readback verification, and failure-reason retention). APIs and visual polish may continue evolving ahead of `1.0.0`.
+> **0.9.2 · build 93**　SkyGlide.app now ships with its own engine, universal skill and Doubao Work skill. Keep the app running to use it without installing or starting Orca.
 
 ---
 
@@ -99,7 +99,7 @@ SkyGlide separates **human-facing foreground orchestration** from **autonomous b
 
 ## Universal `/skyglide` Skill & MCP / CLI Quick Reference
 
-Works natively inside **Orca**, **Antigravity**, **Claude Code**, **Codex**, and **Gemini CLI** via Streamable HTTP MCP (`http://127.0.0.1:17420/mcp`) or the built-in zero-dependency `skyglide` CLI.
+Works natively inside **Orca**, **Antigravity**, **Claude Code**, **Codex**, and **Gemini CLI** via Streamable HTTP MCP (standalone port `17441`, plugin port `17420`) or the built-in zero-dependency `skyglide` CLI.
 
 | MCP `op` | CLI Equivalent | Default Mode | Purpose |
 | --- | --- | --- | --- |
@@ -146,27 +146,43 @@ make bench
 ## Quick Start
 
 ### 1. Install in Orca (Prebuilt Apple Silicon Bundle) or Download Standalone App
-- **Standalone macOS App (no Orca required)**: Download `SkyGlide-standalone-v0.9.1-macos-arm64.dmg` from [`standalone-v0.9.1`](https://github.com/Fishkiller111/orca-skyglide/releases/tag/standalone-v0.9.1), verify `SHA256SUMS.txt`, and drag `SkyGlide.app` into Applications (ad-hoc signed, not notarized).
+- **Standalone macOS App (no Orca required)**: Download `SkyGlide-standalone-v0.9.2-macos-arm64.dmg` from [`standalone-v0.9.2`](https://github.com/Fishkiller111/orca-skyglide/releases/tag/standalone-v0.9.2), verify `SHA256SUMS.txt`, and drag `SkyGlide.app` into Applications (ad-hoc signed, not notarized).
 - **Orca Plugin**: Open **Orca → Plugins → Install Plugin** and point to `https://github.com/Fishkiller111/orca-skyglide` (or load `./plugin` locally).
-- On first enable, SkyGlide automatically downloads and SHA-256 verifies `skyglide-macos-arm64-v0.9.1.tar.gz` from [`v0.9.1`](https://github.com/Fishkiller111/orca-skyglide/releases/tag/v0.9.1) into `~/Library/Caches/orca-skyglide/bin/` — zero local Rust or Swift toolchain required.
+- On first enable, the Orca plugin automatically downloads and SHA-256 verifies `skyglide-macos-arm64-v0.9.2.tar.gz` from [`v0.9.2`](https://github.com/Fishkiller111/orca-skyglide/releases/tag/v0.9.2) into `~/Library/Caches/orca-skyglide/bin/` — zero local Rust or Swift toolchain required.
+
+#### Standalone setup and migration
+
+1. Open the installed app and wait for `:17441`. Closing its window leaves the menu bar service running. Quit stops it. Reopen and reconnect at the same address. On a conflict, check for a second copy or a custom plugin port.
+2. Register the Streamable HTTP MCP endpoint `http://127.0.0.1:17441/mcp` in your host for the `skyglide` tool. The plugin keeps `http://127.0.0.1:17420/mcp`. Remove stale `SKYGLIDE_MCP_URL` overrides or point them to the new endpoint. Keep one endpoint per task.
+3. Install the Doubao Work skill with both read-only helpers and check just version and permissions. For a per-user installation, use `APP="$HOME/Applications/SkyGlide.app"`.
+
+```sh
+APP=/Applications/SkyGlide.app
+bash "$APP/Contents/Resources/scripts/install-skill.sh" --doubao
+"$APP/Contents/Helpers/skyglide-daemon" cli --port 17441 status | python3 -c 'import sys,json; s=json.load(sys.stdin); print(s["version"],s["permissions"])'
+```
+
+Alternatively, unpack the entire [Doubao skill ZIP](https://github.com/Fishkiller111/orca-skyglide/releases/download/standalone-v0.9.2/skyglide-doubao-v0.9.2.zip) into the host skills directory. Use local computer mode and reload `/skyglide-doubao` in Doubao Work. The installer links `~/.agents/skills/skyglide-doubao` and supports `--skills-dir`. Back up any old folder or different link outside the skills directory first. Omit `--doubao` to install the universal skill and `~/.local/bin/skyglide`, migrating the old plugin cache link to the app. Append `--status` to inspect or `--uninstall` to unlink. The read-only helper and status filter require Python 3. Optional offline OCR uses Swift and Vision. From source, use `bash scripts/install-skill.sh --doubao`.
+
+Status, observation and explicit actions need no model account. Configure planning and cloud voice separately as needed. Plugin secrets and speech models do not migrate automatically. The plugin panel and Orca session operations (`agents`, `handoff`, `agent_read`) require Orca. With SkyGlide.app closed, `"$APP/Contents/MacOS/SkyGlide" --check-engine` starts, checks and stops the bundled engine.
 
 ### 2. Build from Source (macOS 15+ · Apple Silicon)
 ```sh
 git clone https://github.com/Fishkiller111/orca-skyglide.git
 cd orca-skyglide
-make build-all
+make build-app  # dist/SkyGlide.app
 ```
-This compiles the release Rust daemon (`skyglide-daemon`) and zero-dependency Swift 6 overlay (`SkyGlide Overlay.app`), ad-hoc codesigns both strictly, and installs them atomically into `~/Library/Caches/orca-skyglide/bin/`.
+With the app closed, `python3 scripts/test-standalone.py` checks the bundled engine and a mock desktop. The optional `make build-all` compiles the release Rust daemon (`skyglide-daemon`) and zero-dependency Swift 6 overlay (`SkyGlide Overlay.app`), ad-hoc codesigns both strictly, and installs them atomically into `~/Library/Caches/orca-skyglide/bin/`.
 
 ### 3. Enable the Universal `/skyglide` Skill
 ```sh
 bash scripts/install-skill.sh
 ```
-Or toggle **Install `/skyglide` Skill** directly in **SkyGlide → Settings → System**.
+Orca plugin users can toggle **Install `/skyglide` Skill** directly in **SkyGlide → Settings → System**.
 
 ### 4. macOS Permissions Checklist
-- **Accessibility** *(Required)* — `System Settings → Privacy & Security → Accessibility` → enable **Orca** (and your terminal when using the CLI).
-- **Screen & System Audio Recording** *(Optional, for Vision / SoM / Handoff screenshots)* — enable **Orca** and restart it.
+- **Accessibility** *(Required)* — `System Settings → Privacy & Security → Accessibility` → enable **SkyGlide** for standalone or **Orca** for plugin use. Follow macOS prompts for terminal-hosted services.
+- **Screen & System Audio Recording** *(Optional, for Vision / SoM / Handoff screenshots)* — enable the corresponding host, quit and reopen it. Recheck grants after upgrades.
 - **Microphone** *(Lazy, Voice Mode only)* — never requested on startup; prompted only when you explicitly click **Enter SkyGlide Mode** / unmute inside the Floating Island.
 
 ---
@@ -177,7 +193,7 @@ Or toggle **Install `/skyglide` Skill** directly in **SkyGlide → Settings → 
 - **Strict No-Foreground Contract**: Background `observe` / `apply` / `act` / `task` / `workflow` calls never steal keyboard focus, never warp your physical mouse cursor, and never flash glow borders or HUD chrome.
 - **Fail-Closed Risk Approval HUD**: Destructive keywords (`delete`, `remove`, `send`, `pay`, `transfer`, etc.) and dangerous hotkeys (`cmd+q`, etc.) pause behind an amber-rimmed Liquid Glass sheet (`Return` = Allow Once / `Esc` = Deny) and **fail closed** when no UI subscriber is attached. `AXSecureTextField` password inputs are unconditionally refused.
 - **Instant Human Takeover**: Double-tap **`Esc` (`Esc×2` within 450&nbsp;ms)** anywhere on macOS, click **Stop** on the floating HUD, or simply move your physical mouse (`yieldOnMouseMove`).
-- **Loopback Auth & Keychain Isolation**: All control endpoints bind exclusively to `127.0.0.1` with a per-launch 192-bit `SKYGLIDE_CONTROL_TOKEN`. API keys live encrypted in OS Keychain via Orca `secrets:own` — never exposed to Swift overlay processes, logs, or status payloads.
+- **Loopback Auth & Keychain Isolation**: Both services bind to loopback. Control requests use a per-launch token. Use MCP only with trusted local clients. The app uses its own Keychain entries, the plugin uses Orca `secrets:own`.
 
 ---
 

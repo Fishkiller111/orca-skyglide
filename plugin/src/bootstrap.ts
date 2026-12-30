@@ -17,7 +17,7 @@ import {
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, posix, resolve } from 'node:path'
 
-export const EXPECTED_BUNDLE_VERSION = '0.9.1'
+export const EXPECTED_BUNDLE_VERSION = '0.9.2'
 export const DEFAULT_RELEASE_BASE_URL =
   'https://github.com/Fishkiller111/orca-skyglide/releases/download'
 export const BUNDLE_VERSION_FILE = 'bundle-version.json'

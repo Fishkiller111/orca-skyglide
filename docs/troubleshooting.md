@@ -2,13 +2,15 @@
 
 ---
 
+**Standalone 0.9.2+** — Keep the installed SkyGlide.app open. Check `http://127.0.0.1:17441/health` for `standalone: true`. The plugin uses 17420. See [migration](../README.md#standalone-setup-and-migration) or [独立版安装与旧版迁移](../README.zh-CN.md#独立版安装与旧版迁移). A missing bundled engine requires reinstalling the app.
+
 ## 1. macOS Accessibility Permission (`Not Trusted`)
 
 **Symptom**: `status` reports `accessibilityTrusted: false` or `observe` returns empty results with a permission warning.
 
 **Fix**:
 1. Open **System Settings → Privacy & Security → Accessibility**.
-2. Enable **Orca** (and if you invoke `skyglide-daemon` directly from a terminal, also enable your terminal app or `skyglide-daemon`).
+2. Enable **SkyGlide** for standalone or **Orca** for the plugin (and if you invoke `skyglide-daemon` directly from a terminal, also enable your terminal app or `skyglide-daemon`).
 3. If Orca was recently updated or re-signed, toggle the switch **off and back on** (or remove `-` and re-add the app), then click **Restart** in the SkyGlide sidebar.
 4. Verify in the SkyGlide panel: **Accessibility** should display **Trusted** (green).
 
@@ -20,7 +22,7 @@
 
 **Fix**:
 1. Open **System Settings → Privacy & Security → Screen & System Audio Recording**.
-2. Enable **Orca** (and your terminal app when running `make bench` from CLI).
+2. Enable **SkyGlide** for standalone or **Orca** for the plugin (and your terminal app when running `make bench` from CLI).
 3. macOS requires restarting the granted app for Screen Recording to take effect.
 
 ---

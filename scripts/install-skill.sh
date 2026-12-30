@@ -1,24 +1,33 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Orca SkyGlide Universal Skill & CLI Installer
-# Symlinks <repo>/skills/skyglide -> ~/.agents/skills/skyglide
-# and optionally ~/Library/Caches/orca-skyglide/bin/skyglide-daemon -> ~/.local/bin/skyglide
+# Works from a checkout or SkyGlide.app/Contents/Resources.
+# The dedicated Doubao skill has its own link and never changes the shared CLI.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 SKILL_SRC="${REPO_ROOT}/skills/skyglide"
 SKILLS_DIR="${SKYGLIDE_SKILLS_DIR:-${HOME}/.agents/skills}"
 BIN_DIR="${SKYGLIDE_BIN_DIR:-${HOME}/.local/bin}"
-DAEMON_BIN="${SKYGLIDE_DAEMON_BIN:-${HOME}/Library/Caches/orca-skyglide/bin/skyglide-daemon}"
+SKILL_NAME=skyglide
+CACHE_BIN="$HOME/Library/Caches/orca-skyglide/bin/skyglide-daemon"
+DAEMON_BIN="$CACHE_BIN"
+for contents in "$REPO_ROOT/.." "$HOME/Applications/SkyGlide.app/Contents" /Applications/SkyGlide.app/Contents; do
+  if [[ -x "$contents/Helpers/skyglide-daemon" && -x "$contents/MacOS/SkyGlide" ]]; then
+    DAEMON_BIN="$(cd "$contents" && pwd)/Helpers/skyglide-daemon"
+    break
+  fi
+done
+DAEMON_BIN="${SKYGLIDE_DAEMON_BIN:-$DAEMON_BIN}"
 
 ACTION="install"
 
 usage() {
   cat <<EOF
-Usage: $(basename "$0") [--install | --status | --uninstall] [--skills-dir <dir>] [--bin-dir <dir>]
+Usage: $(basename "$0") [--doubao] [--install | --status | --uninstall] [--skills-dir <dir>] [--bin-dir <dir>]
 
 Options:
+  --doubao            Select skyglide-doubao with both read-only helpers (no CLI changes)
   --install           Symlink skills/skyglide into \$SKYGLIDE_SKILLS_DIR (default: ~/.agents/skills/skyglide)
   --status            Print current installation status of the skill and CLI shim
   --uninstall         Remove the skyglide skill symlink (and CLI shim symlink if managed)
@@ -30,6 +39,11 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --doubao)
+      SKILL_NAME=skyglide-doubao
+      SKILL_SRC="$REPO_ROOT/adapters/doubao/skyglide"
+      shift
+      ;;
     --install)
       ACTION="install"
       shift
@@ -64,14 +78,14 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-SKILL_LINK="${SKILLS_DIR}/skyglide"
+SKILL_LINK="${SKILLS_DIR}/$SKILL_NAME"
 CLI_LINK="${BIN_DIR}/skyglide"
 
 is_managed_cli_link() {
   [[ -L "${CLI_LINK}" ]] || return 1
   local target
   target="$(readlink "${CLI_LINK}" || true)"
-  [[ "${target}" == *"skyglide-daemon" ]]
+  [[ "$SKILL_NAME" == skyglide && "$target" == "$DAEMON_BIN" ]]
 }
 
 print_status() {
@@ -112,13 +126,19 @@ do_install() {
     exit 1
   fi
 
+  if [[ "$SKILL_NAME" == skyglide-doubao ]]; then
+    for helper in observe.py recognize.swift; do
+      [[ -f "$SKILL_SRC/scripts/$helper" ]] || { echo "Missing $helper" >&2; exit 1; }
+    done
+  fi
   mkdir -p "${SKILLS_DIR}"
 
   if [[ -L "${SKILL_LINK}" ]]; then
     local existing_target
     existing_target="$(readlink "${SKILL_LINK}")"
     if [[ "${existing_target}" != "${SKILL_SRC}" ]]; then
-      ln -sfn "${SKILL_SRC}" "${SKILL_LINK}"
+      echo "Existing link points to $existing_target. Move it aside first." >&2
+      exit 1
     fi
   elif [[ -e "${SKILL_LINK}" ]]; then
     echo "error: refusing to overwrite existing non-symlink directory/file at ${SKILL_LINK}" >&2
@@ -128,13 +148,13 @@ do_install() {
     ln -s "${SKILL_SRC}" "${SKILL_LINK}"
   fi
 
-  echo "Installed /skyglide skill: ${SKILL_LINK} -> ${SKILL_SRC}"
+  echo "Installed /$SKILL_NAME skill: ${SKILL_LINK} -> ${SKILL_SRC}"
 
   # Optional CLI shim into ~/.local/bin/skyglide if daemon binary exists and bin dir is writable
-  if [[ -x "${DAEMON_BIN}" ]]; then
+  if [[ "$SKILL_NAME" == skyglide && -x "${DAEMON_BIN}" ]]; then
     if mkdir -p "${BIN_DIR}" 2>/dev/null && [[ -w "${BIN_DIR}" ]]; then
       if [[ -L "${CLI_LINK}" ]]; then
-        if is_managed_cli_link; then
+        if is_managed_cli_link || [[ "$(readlink "$CLI_LINK")" == "$CACHE_BIN" ]]; then
           ln -sfn "${DAEMON_BIN}" "${CLI_LINK}"
           echo "Updated skyglide CLI shim: ${CLI_LINK} -> ${DAEMON_BIN}"
         else
@@ -152,13 +172,14 @@ do_install() {
 
 do_uninstall() {
   if [[ -L "${SKILL_LINK}" ]]; then
+    [[ "$(readlink "$SKILL_LINK")" == "$SKILL_SRC" ]] || { echo "Refusing to remove another installation" >&2; exit 1; }
     rm -f "${SKILL_LINK}"
-    echo "Removed /skyglide skill symlink: ${SKILL_LINK}"
+    echo "Removed /$SKILL_NAME skill symlink: ${SKILL_LINK}"
   elif [[ -e "${SKILL_LINK}" ]]; then
     echo "error: refusing to remove non-symlink path at ${SKILL_LINK}" >&2
     exit 1
   else
-    echo "/skyglide skill is not installed at ${SKILL_LINK}"
+    echo "/$SKILL_NAME skill is not installed at ${SKILL_LINK}"
   fi
 
   if is_managed_cli_link; then
