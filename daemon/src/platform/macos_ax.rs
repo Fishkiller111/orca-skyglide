@@ -52,6 +52,153 @@ fn bound_modal_preserves_barrier_without_repeating_actions() {
     assert_eq!(other.children[0].effective_text(), "M4Check42");
 }
 
+// Query only the protected foreground window. A direct AX read resolves its
+// exact CG record before the first system AX query. It never replaces that query.
+#[cfg(any(target_os = "macos", test))]
+const FOCUS_BUDGET: Duration = Duration::from_millis(250);
+
+#[cfg(any(target_os = "macos", test))]
+type Binding = Result<(i32, u32), &'static str>;
+
+#[cfg(any(target_os = "macos", test))]
+fn ordered_focus(
+    mut front: impl FnMut() -> Option<i32>,
+    mut direct: impl FnMut(i32) -> Binding,
+    system: impl FnOnce(i32) -> Binding,
+    elapsed: impl Fn() -> Duration,
+) -> Binding {
+    let pid = front().filter(|&p| p > 0).ok_or("workspace_unavailable")?;
+    let first = direct(pid)?;
+    if first.0 != pid || first.1 == 0 {
+        return Err("window_unbound");
+    }
+    let mut check = || {
+        if front() != Some(pid) {
+            return Err("process_takeover");
+        }
+        if elapsed() >= FOCUS_BUDGET {
+            return Err("focus_stale");
+        }
+        Ok(())
+    };
+    check()?;
+    if system(pid)? != first {
+        return Err("system_mismatch");
+    }
+    check()?;
+    if direct(pid)? != first {
+        return Err("window_takeover");
+    }
+    check()?;
+    Ok(first)
+}
+
+#[cfg(test)]
+mod ordered_focus_tests {
+    use super::*;
+    use std::cell::Cell;
+    const GOOD: Binding = Ok((19, 27));
+    #[test]
+    fn exact_cg_first_and_system_required() {
+        let n = Cell::new(0);
+        assert_eq!(
+            ordered_focus(
+                || Some(19),
+                |_| {
+                    n.set(n.get() + 1);
+                    GOOD
+                },
+                |_| {
+                    assert_eq!(n.get(), 1);
+                    GOOD
+                },
+                || Duration::ZERO
+            ),
+            GOOD
+        );
+        assert_eq!(n.get(), 2);
+        for bad in [
+            Err("ax_app_cannot_complete"),
+            Err("window_empty"),
+            Err("wrong_type"),
+            Err("cg_owner_mismatch"),
+            Ok((19, 0)),
+            Ok((20, 27)),
+            Ok((19, 28)),
+        ] {
+            assert!(ordered_focus(|| Some(19), |_| GOOD, |_| bad, || Duration::ZERO).is_err());
+        }
+        for bad in [
+            Err("cg_unavailable"),
+            Err("cg_owner_mismatch"),
+            Ok((19, 0)),
+            Ok((21, 27)),
+        ] {
+            assert!(
+                ordered_focus(
+                    || Some(19),
+                    |_| bad,
+                    |_| panic!("system before CG proof"),
+                    || Duration::ZERO
+                )
+                .is_err()
+            );
+        }
+    }
+    #[test]
+    fn rejects_switch_recovery_and_late_samples() {
+        for i in 0..4 {
+            for lost in [None, Some(0), Some(28)] {
+                let mut seq = [Some(19); 4];
+                seq[i] = lost;
+                let mut iter = seq.into_iter();
+                assert!(
+                    ordered_focus(
+                        || iter.next().unwrap(),
+                        |_| GOOD,
+                        |_| GOOD,
+                        || Duration::ZERO
+                    )
+                    .is_err()
+                );
+            }
+        }
+        for lost in [Err("owner_unavailable"), Ok((19, 28)), Ok((20, 27))] {
+            let mut iter = [GOOD, lost].into_iter();
+            assert_eq!(
+                ordered_focus(
+                    || Some(19),
+                    |_| iter.next().unwrap(),
+                    |_| GOOD,
+                    || Duration::ZERO
+                )
+                .unwrap_err(),
+                lost.err().unwrap_or("window_takeover")
+            );
+        }
+        for i in 0..3 {
+            let n = Cell::new(0);
+            assert_eq!(
+                ordered_focus(
+                    || Some(19),
+                    |_| GOOD,
+                    |_| GOOD,
+                    || {
+                        let idx = n.get();
+                        n.set(idx + 1);
+                        if idx >= i {
+                            FOCUS_BUDGET
+                        } else {
+                            Duration::ZERO
+                        }
+                    }
+                ),
+                Err("focus_stale")
+            );
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct MacOsPlatformDriver;
 
@@ -79,9 +226,12 @@ impl MacOsPlatformDriver {
     // synchronous sample with the existing worker-thread focus_identity.
     #[cfg(all(debug_assertions, target_os = "macos"))]
     pub(crate) fn p0_focus_sample() -> (Option<i32>, Result<(i32, u32), &'static str>) {
-        // SAFETY: read-only foreground PID, no activation or window enumeration.
+        // SAFETY: only read the current workspace PID.
         let workspace = unsafe { sys::skyglide_frontmost_pid() };
-        ((workspace > 0).then_some(workspace), sys::p0_ax_focus())
+        (
+            (workspace > 0).then_some(workspace),
+            sys::checked_focus(Instant::now()),
+        )
     }
 
     /// Read only this process's AX trust. Never request access or probe capture.
@@ -639,7 +789,6 @@ mod sys {
         Some(app_elem)
     }
 
-    #[cfg(debug_assertions)]
     fn incomplete_focus_query(key: &str) -> &'static str {
         match key {
             "AXFocusedApplication" => "ax_app_cannot_complete",
@@ -662,8 +811,23 @@ mod sys {
         assert_eq!(incomplete_focus_query("other"), "ax_cannot_complete");
     }
 
-    #[cfg(debug_assertions)]
-    pub(super) fn p0_ax_focus() -> Result<(i32, u32), &'static str> {
+    pub(super) fn checked_focus(start: Instant) -> Binding {
+        ordered_focus(
+            || {
+                if !MacOsPlatformDriver::accessibility_trusted() {
+                    return None;
+                }
+                // SAFETY: only query the current foreground PID.
+                let pid = unsafe { skyglide_frontmost_pid() };
+                (pid > 0).then_some(pid)
+            },
+            |pid| read_focus(pid, false),
+            |pid| read_focus(pid, true),
+            || start.elapsed(),
+        )
+    }
+
+    pub(super) fn read_focus(expected: i32, system_wide: bool) -> Binding {
         // Do not enable enhanced accessibility or read titles on the foreground app.
         fn element(
             parent: &CfOwned,
@@ -698,11 +862,24 @@ mod sys {
         }
         // SAFETY: retained results checked before use. No UI mutations.
         unsafe {
-            let system = CfOwned::new(AXUIElementCreateSystemWide()).ok_or("system_unavailable")?;
-            let app = element(&system, "AXFocusedApplication", "app_empty", "app_query")?;
+            let app = if !system_wide {
+                let pid = expected;
+                // Never enable AXManualAccessibility or inspect any window content.
+                if pid <= 0 {
+                    return Err("pid_unavailable");
+                }
+                CfOwned::new(AXUIElementCreateApplication(pid)).ok_or("app_empty")?
+            } else {
+                let system =
+                    CfOwned::new(AXUIElementCreateSystemWide()).ok_or("system_unavailable")?;
+                element(&system, "AXFocusedApplication", "app_empty", "app_query")?
+            };
             let mut pid = 0;
             if AXUIElementGetPid(app.0, &mut pid) != 0 || pid <= 0 {
                 return Err("pid_unavailable");
+            }
+            if pid != expected {
+                return Err("pid_mismatch");
             }
             let win = element(&app, "AXFocusedWindow", "window_empty", "window_query")?;
             let mut owner = 0;
@@ -712,7 +889,9 @@ mod sys {
             if owner != pid {
                 return Err("owner_mismatch");
             }
-            let id = browser_window_id(win.0).ok_or("window_id_unavailable")?;
+            let id = browser_window_id(win.0)
+                .filter(|&id| id != 0)
+                .ok_or("window_id_unavailable")?;
             // kCGWindowListOptionIncludingWindow only asks for the measured ID.
             let arr =
                 CfOwned::new(CGWindowListCopyWindowInfo(1 << 3, id)).ok_or("cg_unavailable")?;
@@ -3106,17 +3285,19 @@ impl PlatformDriver for MacOsPlatformDriver {
 
     async fn focus_identity(&self) -> Option<(i32, Option<u32>)> {
         #[cfg(target_os = "macos")]
-        return tokio::task::spawn_blocking(|| {
-            let pid = sys::focused_app_pid()?;
-            // Read only. Do not enable accessibility on the user's foreground app.
-            let app = unsafe { sys::CfOwned::new(sys::AXUIElementCreateApplication(pid)) }?;
-            let id = sys::ax_copy_attr(app.0, "AXFocusedWindow")
-                .and_then(|w| sys::browser_window_id(w.0));
-            Some((pid, id))
-        })
-        .await
-        .ok()
-        .flatten();
+        {
+            let start = Instant::now();
+            // The blocking task has no input path. A late result cannot authorize a dispatch.
+            let (pid, id) = tokio::time::timeout(
+                FOCUS_BUDGET,
+                tokio::task::spawn_blocking(move || sys::checked_focus(start)),
+            )
+            .await
+            .ok()?
+            .ok()?
+            .ok()?;
+            return (start.elapsed() < FOCUS_BUDGET).then_some((pid, Some(id)));
+        }
         #[cfg(not(target_os = "macos"))]
         None
     }
@@ -3895,6 +4076,64 @@ impl PlatformDriver for MacOsPlatformDriver {
         {
             let _ = (window, x, y);
             Err(PlatformError::Unsupported("macOS only".to_string()))
+        }
+    }
+
+    async fn press_frame_button(
+        &self,
+        window: &WindowInfo,
+        node: &crate::engine::snapshot::IndexedElement,
+        front: super::ProtectedWindow,
+    ) -> Result<(), PlatformError> {
+        #[cfg(target_os = "macos")]
+        {
+            let (win, node) = (window.clone(), node.clone());
+            tokio::task::spawn_blocking(move || {
+                let denied = || PlatformError::ActionFailed("frame button changed".into());
+                let elem = sys::resolve_element_by_path(&win, &node.path)?;
+                let mut pid = 0;
+                let owner = sys::ax_copy_attr(elem.0, "AXWindow").ok_or_else(denied)?;
+                let mut owner_pid = 0;
+                // SAFETY: both AX objects remain retained through the checks and single press.
+                if unsafe { sys::CFGetTypeID(owner.0) != sys::AXUIElementGetTypeID() }
+                    || unsafe { sys::AXUIElementGetPid(elem.0, &mut pid) } != 0
+                    || pid != win.pid
+                    || unsafe { sys::AXUIElementGetPid(owner.0, &mut owner_pid) } != 0
+                    || owner_pid != win.pid
+                    || sys::browser_window_id(owner.0) != Some(win.window_id)
+                    || sys::ax_attr_string(elem.0, "AXRole").as_deref() != Some("AXButton")
+                    || sys::ax_attr_string(elem.0, "AXSubrole").as_deref()
+                        == Some("AXSecureTextField")
+                    || sys::ax_attr_bool(elem.0, "AXEnabled") != Some(true)
+                    || sys::ax_attr_rect(elem.0) != node.bounds
+                    || !sys::ax_actions(elem.0).iter().any(|a| a == "AXPress")
+                {
+                    return Err(denied());
+                }
+                let title = ["AXDescription", "AXTitle", "AXPlaceholderValue"]
+                    .iter()
+                    .filter_map(|a| sys::ax_attr_string(elem.0, a))
+                    .find(|t| !t.trim().is_empty());
+                let press = sys::cf_string("AXPress");
+                if title.as_deref().map(str::trim) != Some(node.label.as_str())
+                    || sys::ax_attr_string(elem.0, "AXValue") != node.value
+                    || !front.permits(sys::checked_focus(Instant::now()).ok(), &win)
+                {
+                    return Err(denied());
+                }
+                // SAFETY: use the same retained element. No fallback on an uncertain result.
+                if unsafe { sys::AXUIElementPerformAction(elem.0, press.0) } != 0 {
+                    return Err(PlatformError::ActionFailed("AXPress unconfirmed".into()));
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|e| PlatformError::ActionFailed(e.to_string()))?
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (window, node, front);
+            Err(PlatformError::Unsupported("macOS only".into()))
         }
     }
 

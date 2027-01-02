@@ -1,0 +1,69 @@
+#!/usr/bin/python3 -I
+"""Managed local CLI. No server startup, network fallback or automatic replay."""
+import os
+import sys
+
+HOME = @HOME@
+EXE = HOME + "/.skyglide-service/skyglide-daemon"
+USAGE = """SkyGlide shared CLI (local cli profile, default background)
+  skyglide status
+  skyglide observe APP --pid PID --window-id ID --session SESSION [--query TEXT]
+  skyglide act APP 'click frame:FRAME:#N' --pid PID --window-id ID --session SESSION --request-id KEY [--mode background|drive]
+  skyglide [--shared doubao] draft GOAL --window-id ID --request-id KEY
+  skyglide [--shared doubao] draft-status --request-id KEY
+Only use drive on explicit user request. Use the same profile for status and recovery.
+Never repeat uncertain input. Check the returned status and evidence, not just exit code."""
+
+
+def fail(message):
+    sys.exit("skyglide: " + message)
+
+
+args = sys.argv[1:]
+profile = "cli"
+if args[:1] == ["--shared"]:
+    if args[1:2] not in (["cli"], ["doubao"], ["agent"]):
+        fail("expected local cli or a restricted task profile (doubao, agent)")
+    profile = args[1]
+    args = args[2:]
+if not args or args in (["help"], ["-h"], ["--help"]):
+    print(USAGE)
+    sys.exit(0)
+if args[0] == "--compact":
+    # The native shared parser extracts the action key before global options.
+    args = args[1:] + ["--compact"]
+command = args[0]
+if command not in ("status", "observe", "act", "draft", "draft-status",
+                   "draft-observe", "draft-continue", "draft-cancel"):
+    fail("unsupported shared command; see skyglide --help")
+if profile != "cli" and command in ("observe", "act"):
+    fail("task profile cannot control windows")
+
+# Ambiguous options must not silently change lane, mode or target.
+seen = set()
+for arg in args[1:]:
+    flag = arg.partition("=")[0]
+    if flag in ("--url", "--port", "--shared", "--save-image", "--help", "-h") or flag.startswith("--p0-"):
+        fail("unsupported option for private service")
+    if flag == "--lane":
+        flag = "--session"
+    if flag in ("--mode", "--pid", "--window-id", "--session", "--request-id", "--compact"):
+        if flag in seen:
+            fail("duplicate " + flag)
+        seen.add(flag)
+if command == "observe" and "--mode" in seen:
+    # Native observe is always read-only and has no mode argument.
+    if "--mode=background" in args:
+        args.remove("--mode=background")
+    elif "--mode" in args and args[args.index("--mode")+1:][:1] == ["background"]:
+        i = args.index("--mode")
+        del args[i:i+2]
+    else:
+        fail("observe accepts background only")
+if os.environ.get("HOME") != HOME:
+    fail("different user home; no request sent")
+try:
+    os.execve(EXE, [EXE, "cli", "--shared", profile, *args],
+              {"HOME": HOME, "PATH": "/usr/bin:/bin", "LC_ALL": "en_US.UTF-8"})
+except OSError:
+    fail("shared CLI unavailable; no fallback")

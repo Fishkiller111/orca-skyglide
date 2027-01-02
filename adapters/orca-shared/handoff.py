@@ -41,6 +41,10 @@ def verify(root, manifest):
                 rel = name if name == BINARY else str(Path(name)/f.relative_to(local))
                 if name == 'plugin' and rel.startswith('plugin/.orca/types/'):
                     continue
+                # Only the installed copy receives this exact Orca dev load marker.
+                if root == ROOT and rel == 'plugin/.orca/.gitignore' and rel not in paths:
+                    require(f.stat().st_size == 2 and f.read_bytes() == b'*\n', 'changed Orca marker')
+                    continue
                 require(paths.get(rel) == digest(f), 'changed artifact: '+rel)
                 expected.add(rel)
     require(set(paths)==expected and BINARY in paths and 'plugin/orca-plugin.json' in paths

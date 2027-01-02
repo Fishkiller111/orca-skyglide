@@ -1,6 +1,6 @@
 // File-backed service + mock desktop. Never starts the overlay or audio.
 import { strict as assert } from 'node:assert'
-import { readFileSync, existsSync, renameSync } from 'node:fs'
+import { readFileSync, existsSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join,resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -35,8 +35,17 @@ ConsoleClient.prototype.fetch=async function(path,opt){
  return response
 }
 try {
+ const begin=performance.now()
  await worker.default(sdk)
  const state=await call('getState')
+ const elapsed=performance.now()-begin
+ const discovery=join(homedir(),'discovery')
+ console.log('cold attach + readback ms',Math.round(elapsed),'discovery',existsSync(discovery))
+ assert.ok(!existsSync(discovery),'cold managed attach must not invoke account CLIs')
+ assert.ok(elapsed<8000)
+ writeFileSync(join(homedir(),'explicit'),'1')
+ await call('refreshAccounts')
+ assert.match(readFileSync(discovery,'utf8'),/agy models/)
  assert.equal(state.daemonState,'running',JSON.stringify(events))
  assert.equal(state.config.defaultMode,'background')
  assert.equal(state.config.agentDefaultMode,'background')

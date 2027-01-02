@@ -203,3 +203,47 @@ async fn missing_focus_must_not_authorize_background_input() {
         "(op,pid known,status,actions,new window,claimed preservation) {violations:?}"
     );
 }
+
+#[tokio::test]
+async fn missing_focus_during_launch_readback_vetoes_success() {
+    let (e, d) = test_engine();
+    d.state.write().await.lose_focus_on_launch_readback = true;
+    let r = dispatch_tool_call(
+        &e,
+        json!({"op":"launch","app":"Notes","mode":"background","newWindow":true,"observeAfter":true}),
+    ).await.unwrap();
+    assert!(!d.state.read().await.lose_focus_on_launch_readback);
+    assert_eq!(r["focusPreserved"], false);
+    assert_eq!(r["status"], "yielded_to_human");
+    assert_eq!(r["detail"], "focus_unconfirmed");
+    assert!(r["afterObservation"].is_null());
+    let next = dispatch_tool_call(
+        &e,
+        json!({"op":"observe","app":"Notes",
+        "windowId":r["windowId"],"since":"latest"}),
+    )
+    .await
+    .unwrap();
+    assert!(next["baselineFrame"].is_null(), "unsafe baseline retained");
+    let actions = d.recorded_actions().await;
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].kind, "launch_background");
+}
+
+#[tokio::test]
+async fn native_launch_error_must_not_claim_preservation() {
+    let (e, d) = test_engine();
+    let path = std::env::temp_dir().join(format!("{}.app", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&path).unwrap();
+    let r = dispatch_tool_call(
+        &e,
+        json!({"op":"launch","app":path,"mode":"background",
+            "newWindow":true,"viaDock":false}),
+    )
+    .await;
+    std::fs::remove_dir(path).unwrap();
+    let r = r.unwrap();
+    assert_eq!(r["status"], "error");
+    assert_eq!(r["focusPreserved"], false);
+    assert!(d.recorded_actions().await.is_empty());
+}

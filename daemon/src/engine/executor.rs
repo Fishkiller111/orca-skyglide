@@ -1130,6 +1130,17 @@ impl SkyGlideEngine {
         self.refresh_accounts().await
     }
 
+    // The shared service deliberately skips account discovery on startup.
+    // Attaching a console must not run account commands or wait for model lists.
+    // Leave the cache empty so explicit refresh, warmup or a planner task can
+    // still discover the real backend on demand.
+    async fn accounts_for_display(&self) -> AccountsDiscoverySnapshot {
+        if super::journal::managed() {
+            return self.accounts_cache.read().await.clone().unwrap_or_default();
+        }
+        self.get_accounts().await
+    }
+
     pub async fn list_voice_presets(
         &self,
         refresh: bool,
@@ -1318,7 +1329,7 @@ impl SkyGlideEngine {
         self.reconcile_speech_preset_config().await;
 
         let cfg = self.config.read().await.clone();
-        let accounts = self.get_accounts().await;
+        let accounts = self.accounts_for_display().await;
         let resolved = resolve_planner_backend(&cfg.planner, &accounts);
 
         if resolved.provider == PlannerProvider::AntigravityCli {
@@ -1392,7 +1403,7 @@ impl SkyGlideEngine {
 
     pub async fn public_config(&self) -> PublicConfigView {
         let cfg = self.config.read().await.clone();
-        let accounts = self.get_accounts().await;
+        let accounts = self.accounts_for_display().await;
         let resolved = resolve_planner_backend(&cfg.planner, &accounts);
         let warm = self.planner.agy_session.snapshot().await;
         let warm_state = if resolved.provider == PlannerProvider::AntigravityCli {
@@ -2498,11 +2509,12 @@ impl SkyGlideEngine {
             None
         };
 
-        self.frame_cache.write().await.insert_observed(
+        let published = self.frame_cache.write().await.publish(
             obs_frame,
             query_trimmed
                 .as_deref()
                 .filter(|_| !snap.truncated && !snap.has_modal_dialog),
+            &snap,
         );
 
         let (diff_mode, baseline_frame, unchanged_count, compact_text) = match diff_outcome {
@@ -2516,7 +2528,7 @@ impl SkyGlideEngine {
         };
 
         let summary = AfterObservationSummary {
-            frame: snap.frame.clone(),
+            frame: published,
             window_title: snap.window.title.clone(),
             window_id: snap.window.window_id,
             url: snap.url.clone().or_else(|| snap.window.url.clone()),
@@ -2876,11 +2888,12 @@ impl SkyGlideEngine {
             }
         }
 
-        self.frame_cache.write().await.insert_observed(
+        let published = self.frame_cache.write().await.publish(
             obs_frame,
             query_trimmed
                 .as_deref()
                 .filter(|_| !snap.truncated && !snap.has_modal_dialog),
+            &snap,
         );
 
         let compact_text = if params.screen_only {
@@ -2890,7 +2903,7 @@ impl SkyGlideEngine {
         };
 
         let result = ObserveResult {
-            frame: snap.frame.clone(),
+            frame: published,
             session: Some(norm_session),
             app: snap.app.clone(),
             window: snap.window.clone(),
@@ -3552,7 +3565,8 @@ impl SkyGlideEngine {
                 Err(err) => {
                     status = "error".to_string();
                     detail = Some(err.to_string());
-                    focus_preserved = Some(true);
+                    // A failed native launch supplied no preservation proof.
+                    focus_preserved = Some(false);
                 }
             }
         } else {
@@ -3654,12 +3668,16 @@ impl SkyGlideEngine {
         }
 
         if mode == ExecutionMode::Background
-            && (launch_focus.preserved(&*self.driver).await == Some(false)
-                || focus_preserved == Some(false))
+            && (launch_focus.preserved(&*self.driver).await != Some(true)
+                || (status != "error" && focus_preserved == Some(false)))
         {
             focus_preserved = Some(false);
             status = "yielded_to_human".into();
-            detail = Some("Foreground changed during background launch".into());
+            detail = Some(if launch_focus.observed_change() {
+                launch_focus.reason().into()
+            } else {
+                "native_focus_unconfirmed".into()
+            });
         }
         let want_observe_after = should_observe_after(mode, params.observe_after)
             && (!is_nested || params.observe_after == Some(true));
@@ -3686,6 +3704,27 @@ impl SkyGlideEngine {
                 window_id = Some(live_win.window_id);
                 resolved_window = Some(live_win);
                 after_observation = Some(summary);
+            }
+            // Readback can yield. A late loss of focus must invalidate the
+            // candidate frame, even if the original window has returned.
+            if mode == ExecutionMode::Background
+                && launch_focus.preserved(&*self.driver).await != Some(true)
+            {
+                focus_preserved = Some(false);
+                status = "yielded_to_human".into();
+                detail = Some(launch_focus.reason().into());
+                // build_after_observation cached this frame before the final
+                // focus check. Do not let a later "since: latest" reuse it.
+                if after_observation.is_some()
+                    && let Some(window) = &resolved_window
+                {
+                    self.frame_cache.write().await.invalidate_window(
+                        &norm_session,
+                        window.pid,
+                        window.window_id,
+                    );
+                }
+                after_observation = None;
             }
         }
 
@@ -3810,7 +3849,7 @@ impl SkyGlideEngine {
         {
             return None;
         }
-        let (old, query, frame_id) = {
+        let (old, query, frame_id, content_id) = {
             let cache = self.frame_cache.read().await;
             let (frame, query) =
                 cache.latest_filtered(session, snap.app.pid, snap.window.window_id)?;
@@ -3858,7 +3897,12 @@ impl SkyGlideEngine {
             {
                 return None;
             }
-            (node.clone(), query.to_string(), frame.frame_id.clone())
+            (
+                node.clone(),
+                query.to_string(),
+                frame.frame_id.clone(),
+                cache.content_id(frame).to_owned(),
+            )
         };
         // Include modal roles in the walk even if they do not match the filter.
         let opts = ObserveOptions {
@@ -3873,7 +3917,7 @@ impl SkyGlideEngine {
         if live.truncated
             || live.has_modal_dialog
             || live.window.is_popup
-            || live.frame != frame_id
+            || live.frame != content_id
             || Binding::of(&live) != Binding::of(snap)
             || live.window.bounds != snap.window.bounds
             || live.window.title != snap.window.title
@@ -3901,6 +3945,51 @@ impl SkyGlideEngine {
                 .count()
                 == 1)
             .then_some(el)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn press_shared_button(
+        &self,
+        session: &str,
+        id: &str,
+        index: usize,
+        snap: &Snapshot,
+        el: Option<&IndexedElement>,
+        focus: Option<&super::focus::FocusWatch>,
+        recovered: bool,
+        cancel: &CancellationToken,
+    ) -> Result<(), PlatformError> {
+        let denied = || PlatformError::ActionFailed("background frame or focus changed".into());
+        let el = el.ok_or_else(denied)?;
+        let focus = focus.ok_or_else(denied)?;
+        if (!recovered
+            && (snap.truncated
+                || snap
+                    .elements
+                    .iter()
+                    .filter(|n| n.role == el.role && n.label == el.label)
+                    .count()
+                    != 1))
+            || focus.owns_target(snap.app.pid, snap.window.window_id)
+            || focus.preserved(&*self.driver).await != Some(true)
+        {
+            return Err(denied());
+        }
+        // Never hold the cache lock over platform I/O. A replacement or
+        // eviction revokes this weak reference even on a blocked AX thread.
+        let lease = self
+            .frame_cache
+            .read()
+            .await
+            .claimed_button(session, id, index, snap, el)
+            .ok_or_else(denied)?;
+        self.driver
+            .press_frame_button(
+                &snap.window,
+                el,
+                focus.protected_window(lease, cancel).ok_or_else(denied)?,
+            )
+            .await
     }
 
     pub async fn act(&self, params: ActParams) -> Result<ActResult, PlatformError> {
@@ -4627,6 +4716,7 @@ impl SkyGlideEngine {
                         &run_id,
                         &cancel,
                         recovered,
+                        Some(&focus),
                     )
                     .await
                 }
@@ -4698,7 +4788,7 @@ impl SkyGlideEngine {
         let mut after_observation = None;
         let mut final_window = (snap.window.window_id > 0).then(|| snap.window.clone());
 
-        let post_action_delta = if mode != ExecutionMode::Preview
+        let mut post_action_delta = if mode != ExecutionMode::Preview
             && any_mutated
             && final_status == "ok"
         {
@@ -4852,8 +4942,22 @@ impl SkyGlideEngine {
         if focus_preserved == Some(false) && final_status == "ok" {
             final_status = "yielded_to_human".into();
             final_reason = Some(focus.reason().into());
+            post_action_delta = None;
+            snap.frame.clear();
+            if let (Some(summary), Some(win)) = (after_observation.take(), &final_window) {
+                let mut cache = self.frame_cache.write().await;
+                if cache
+                    .get_latest_for_session_window(&norm_session, win.pid, win.window_id)
+                    .is_some_and(|f| f.frame_id == summary.frame)
+                {
+                    cache.invalidate_window(&norm_session, win.pid, win.window_id);
+                }
+            }
         }
 
+        if let Some(summary) = &after_observation {
+            snap.frame.clone_from(&summary.frame);
+        }
         let last_step_route = steps_out
             .iter()
             .rev()
@@ -5223,6 +5327,7 @@ impl SkyGlideEngine {
                     &mut takeover,
                     &run_id,
                     &cancel,
+                    None,
                     None,
                 )
                 .await;
@@ -5701,7 +5806,7 @@ impl SkyGlideEngine {
         let result = tokio::select! {
             biased;
             _=gate.cancel.cancelled()=>return refuse("aborted"),
-            result=self.execute_single_command_in_run_for_session(gate.session,index,command,snap,gate.mode,gate.safety,gate.allow_risky,takeover,gate.run_id,gate.cancel,checked_element)=>result
+            result=self.execute_single_command_in_run_for_session(gate.session,index,command,snap,gate.mode,gate.safety,gate.allow_risky,takeover,gate.run_id,gate.cancel,checked_element,None)=>result
         };
         if let Some((key, durable)) = reservation {
             if matches!(
@@ -7394,7 +7499,7 @@ impl SkyGlideEngine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn execute_single_command_in_run_for_session(
+    pub(super) async fn execute_single_command_in_run_for_session(
         &self,
         session: &str,
         index: usize,
@@ -7407,6 +7512,7 @@ impl SkyGlideEngine {
         run_id: &str,
         cancel: &CancellationToken,
         checked_element: Option<IndexedElement>,
+        focus: Option<&super::focus::FocusWatch>,
     ) -> StepOutcome {
         let t0 = Instant::now();
         let verb = cmd.verb_name().to_string();
@@ -8323,6 +8429,23 @@ impl SkyGlideEngine {
                         )))
                     }
                 }
+                DslCommand::ClickFrameNode {
+                    frame_id,
+                    node_id,
+                    kind,
+                } if mode == ExecutionMode::Background && super::journal::managed() => self
+                    .press_shared_button(
+                        session,
+                        frame_id,
+                        *node_id,
+                        snap,
+                        resolved_elem.filter(|_| *kind == ClickSpec::Single),
+                        focus,
+                        recovered_button,
+                        cancel,
+                    )
+                    .await
+                    .map(|()| Some(format!("background pressed frame:{frame_id}:#{node_id}"))),
                 DslCommand::ClickFrameNode {
                     frame_id,
                     node_id,

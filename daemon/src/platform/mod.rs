@@ -8,6 +8,30 @@ pub mod macos_ocr;
 pub mod macos_screen;
 pub mod mock;
 
+/// The protected foreground is separate from the command's target.
+#[derive(Clone)]
+pub struct ProtectedWindow {
+    pub(crate) lease: std::sync::Weak<()>,
+    pub(crate) cancel: tokio_util::sync::CancellationToken,
+    pub(crate) pid: i32,
+    pub(crate) window: u32,
+    pub(crate) changed: std::sync::Arc<std::sync::atomic::AtomicU8>,
+}
+impl ProtectedWindow {
+    pub(crate) fn permits(&self, live: Option<(i32, u32)>, target: &WindowInfo) -> bool {
+        live == Some((self.pid, self.window))
+            && target.window_id != self.window
+            && target.window_id != 0
+            && target.pid > 0
+            && !target.is_focused
+            && target.is_on_screen
+            && !target.is_popup
+            && self.changed.load(std::sync::atomic::Ordering::Acquire) == 0
+            && !self.cancel.is_cancelled()
+            && self.lease.upgrade().is_some()
+    }
+}
+
 pub const WEB_AREA_MAX_DEPTH: usize = 36;
 pub const WEB_VIEWPORT_MARGIN_PX: f64 = 24.0;
 pub const MAX_VISITED_WITH_QUERY: usize = 4500;
@@ -1669,6 +1693,17 @@ pub trait PlatformDriver: Send + Sync {
 
     async fn focus_window(&self, window: &WindowInfo) -> Result<(), PlatformError>;
     async fn ax_press(&self, window: &WindowInfo, node_path: &str) -> Result<(), PlatformError>;
+    /// Shared, single-use frame actions must not degrade into a path-only click.
+    async fn press_frame_button(
+        &self,
+        _window: &WindowInfo,
+        _node: &crate::engine::snapshot::IndexedElement,
+        _front: ProtectedWindow,
+    ) -> Result<(), PlatformError> {
+        Err(PlatformError::Unsupported(
+            "checked button unavailable".into(),
+        ))
+    }
     /// Only exact, pre-validated navigation controls. Never fall back to a
     /// parent, coordinates, key events or AXConfirm for the draft skill.
     async fn press_navigation(
