@@ -15,6 +15,19 @@ with tempfile.TemporaryDirectory(dir='/tmp',prefix='sg-client-') as temp:
     env=dict(HOME=temp,PATH='/usr/bin:/bin',LC_ALL='zh_CN.UTF-8',SKYGLIDE_NO_SPAWN='1')
     root=Path(temp)/'.skyglide-service'
     root.mkdir(mode=0o700)
+    # Never allow discovery to reach real host binaries, even through absolute
+    # fallback paths. A cold model list would exceed the host's 8 s request.
+    fake = Path(temp) / 'bin'
+    fake.mkdir()
+    for name in ('orca','agy','claude','codex','gemini'):
+        binary = fake / name
+        binary.write_text('''#!/bin/sh
+echo "${0##*/} $1" >> "$HOME/discovery"
+if [ "$1" = models ] && [ ! -f "$HOME/explicit" ]; then /bin/sleep 8.2; fi
+exit 1
+''')
+        binary.chmod(0o700)
+    env['PATH'] = str(fake) + ':' + env['PATH']
     for name,scope in [('cli','interactive'),('orca','background'),('console','console')]:
         sp.run([exe,'--shared-grant',name,scope],check=True,env=env)
     handoff.ROOT = root
@@ -79,6 +92,12 @@ with tempfile.TemporaryDirectory(dir='/tmp',prefix='sg-swap-') as temp:
                 handoff.verify(root,root/'console-artifacts.json')
                 assert (root/'client-console.json').stat().st_mode&0o077==0
                 rejects(lambda:handoff.swap(dist))
+                # Orca dev load writes this alongside its generated typings.
+                ignore=root/'full-plugin/.orca/.gitignore'
+                ignore.parent.mkdir(exist_ok=True)
+                ignore.write_bytes(b'changed\n')
+                rejects(lambda:handoff.swap(None))
+                ignore.write_bytes(b'*\n')
                 handoff.swap(None)
                 same()
                 print('handoff: unknown, busy, idle listener, active, loaded, lock, duplicate, failed grant refused; offline swap and rollback byte-identical')

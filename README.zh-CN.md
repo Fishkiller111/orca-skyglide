@@ -31,6 +31,8 @@
 </p>
 
 > [!NOTE]
+> **[0.9.3 · 构建 94 源码预览](docs/releases/0.9.3.md#简体中文)** 涵盖共享服务接入、五项后台按压修复和升级回退。尚无 0.9.3 下载包，真实桌面及宿主验收仍在进行。下方下载和历史测试数据对应先前版本。
+>
 > **0.9.2 · 构建 93**　独立版内置引擎、通用 Skill 和豆包工作专用 Skill。只需运行 SkyGlide.app，无需安装或启动 Orca。
 
 ---
@@ -80,7 +82,7 @@
 SkyGlide 将**面向人的前台语音编排**与**面向 Agent 的后台多通道执行**彻底解耦，并通过双向语音/证据链路闭环：
 
 - **前台主动轨（`mode: "drive"`）**：仅在你点击侧边栏 **进入 SkyGlide 模式** 或打开实时语音悬浮岛时显式激活。渲染 3 层极光窗口光晕边框、液态玻璃光学虚拟指针与琥珀色风险确认 HUD。复杂任务可通过 `skyglide_agent_handoff` 自动附带高清截图与 Apple Vision OCR 摘要转交给 Orca Agent。
-- **后台多通道轨（`mode: "background"`，`/skyglide` MCP 与 CLI 默认）**：按 `(session, pid, windowId)` 隔离在 64 帧 `FrameCache` 与每窗口 `LaneManager` 锁中。借助原生 `NSWorkspace(activates=NO)`、4 检查点 `FocusRestoreGuard`、`AXPress` 与 PID 定向 `CGEventPostToPid`，实现**零光标跃迁、零光晕/HUD 闪烁、零抢焦点**。
+- **后台多通道轨**是 Agent CLI 和 MCP 的默认模式。服务按会话隔离，并锁定目标窗口。使用共享帧点击时，须确认目标仍在后台、按钮身份不变且前台窗口可核实。被拒或发生接管时停止。
 - **双向语音回传（`voice_say`）**：后台任务完成后，调用 `voice_say`（`POST /voice/say`）将结论安全注入实时语音会话（4 种协议均支持轮次防冲突排队），并在 `< 5 ms` 内同步悬浮岛字幕；语音关闭时仅安全缓存，绝不偷开麦克风。
 
 ### 支持的实时语音与本地离线引擎
@@ -147,7 +149,7 @@ make bench
 
 ### 1. 在 Orca 中安装（预编译 Apple Silicon 安装包）或下载独立客户端
 - **macOS 独立客户端（无需安装 Orca）**：前往 [`standalone-v0.9.2`](https://github.com/Fishkiller111/orca-skyglide/releases/tag/standalone-v0.9.2) 下载 `SkyGlide-standalone-v0.9.2-macos-arm64.dmg`，核对 `SHA256SUMS.txt` 后将 `SkyGlide.app` 拖入“应用程序”（临时签名，未经 Apple 公证）。
-- **Orca 插件**：打开 **Orca → Plugins → Install Plugin**，填入 `https://github.com/Fishkiller111/orca-skyglide`（或直接加载本地 `./plugin`）。
+- **Orca 插件**请使用[已发布的插件源码](https://github.com/Fishkiller111/orca-skyglide/tree/v0.9.2/plugin)，与现有预编译包保持一致。
 - 仅 Orca 插件首次启用时自动从 [`v0.9.2`](https://github.com/Fishkiller111/orca-skyglide/releases/tag/v0.9.2) 下载并 SHA-256 校验 `skyglide-macos-arm64-v0.9.2.tar.gz` 至 `~/Library/Caches/orca-skyglide/bin/`，无需本机安装 Rust 或 Swift 工具链。
 
 #### 独立版安装与旧版迁移
@@ -190,7 +192,7 @@ Orca 插件用户也可在 **SkyGlide → Settings → System** 中一键安装�
 ## 安全、隐私与随时接管
 
 - **零静默开麦**：插件启动、热重载与后台 MCP 调用均不会自动开启麦克风。
-- **严格不抢前台契约**：后台 `observe` / `apply` / `act` / `task` / `workflow` 绝不抢占键盘焦点、绝不挪动物理鼠标、绝不弹出光晕边框或 HUD。
+- **后台保护**要求共享服务先核对焦点，再执行单次原生按压。发生焦点冲突或结果不明时停止。
 - **失联即拦截风险确认 HUD**：涉及删除、发送、支付、转账等高危词与危险快捷键（如 `cmd+q`）时，自动暂停在琥珀色毛玻璃确认卡片（`Return` 仅允许本次 / `Esc` 拒绝）；无 UI 订阅者时强制失败关闭（fail-closed），密码框（`AXSecureTextField`）无条件硬拒。
 - **一键人类接管**：任意位置连按两次 **`Esc`（450&nbsp;ms 内）**、点击悬浮 HUD 的 **停止** 按钮，或直接移动物理鼠标（`yieldOnMouseMove`）即可立即中止。
 - **回环鉴权与钥匙串隔离**：服务仅监听本机。管理接口使用临时令牌，MCP 仅供可信本机客户端使用。独立版使用自己的系统钥匙串，插件使用 Orca `secrets:own`。

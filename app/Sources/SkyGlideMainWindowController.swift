@@ -214,7 +214,7 @@ final class SkyGlideMainWindowController: NSWindowController, NSWindowDelegate, 
     private let glassBackground = NSVisualEffectView()
     private let headerIconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "SkyGlide")
-    private let versionBadge = NSTextField(labelWithString: "v" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.9.2"))
+    private let versionBadge = NSTextField(labelWithString: "v" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.9.3"))
     private let subtitleLabel = NSTextField(labelWithString: "")
     private let localeToggleButton = GlassButton()
 

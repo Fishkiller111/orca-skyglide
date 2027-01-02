@@ -863,6 +863,7 @@ pub async fn execute_workflow(
                                                 &run_id,
                                                 &cancel,
                                                 None,
+                                                None,
                                             )
                                             .await;
                                         let failed =

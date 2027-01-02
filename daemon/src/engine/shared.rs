@@ -342,7 +342,7 @@ async fn operation(
             return Err("only_single_frame_click".into());
         }
         {
-            let cache = s.engine.frame_cache.read().await;
+            let mut cache = s.engine.frame_cache.write().await;
             let f = cache
                 .get_latest_for_session_window(&lane, pid, wid)
                 .filter(|f| f.frame_id == fid && f.app_name == app)
@@ -364,6 +364,9 @@ async fn operation(
                     != 1
             {
                 return Err("unsafe_or_ambiguous".into());
+            }
+            if !cache.claim(&lane, &fid, drive) {
+                return Err("unbound_frame".into());
             }
         }
         if !journal::reserve_send(&format!("shared:{}:{key}", g.owner)).map_err(journal::ioerr)? {

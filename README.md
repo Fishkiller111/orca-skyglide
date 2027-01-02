@@ -31,6 +31,8 @@
 </p>
 
 > [!NOTE]
+> **[0.9.3 · build 94 source preview](docs/releases/0.9.3.md)** covers shared service setup, five background click fixes and rollback. No 0.9.3 download is available yet. Live desktop and host checks remain open. Downloads and historical benchmarks below refer to earlier versions.
+>
 > **0.9.2 · build 93**　SkyGlide.app now ships with its own engine, universal skill and Doubao Work skill. Keep the app running to use it without installing or starting Orca.
 
 ---
@@ -80,7 +82,7 @@
 SkyGlide separates **human-facing foreground orchestration** from **autonomous background execution**, connected by a bidirectional speech-and-evidence loop:
 
 - **Active Foreground Track (`mode: "drive"`)** — Activated explicitly when you enter **SkyGlide Mode** from the Orca sidebar or Live Voice Floating Island. Renders the 3-layer aurora window glow border, optical Liquid Glass virtual pointer, and amber Risk Approval HUD. Complex tasks hand off cleanly to Orca agents via `skyglide_agent_handoff` with a high-res screenshot and warm Apple Vision OCR excerpt.
-- **Background Multi-Lane Track (`mode: "background"`, default for `/skyglide` MCP & CLI)** — Isolates concurrent agent calls by `(session, pid, windowId)` in a 64-frame `FrameCache` with per-window `LaneManager` locks. Uses native `NSWorkspace(activates=NO)`, 4-checkpoint `FocusRestoreGuard`, `AXPress`, and PID-targeted `CGEventPostToPid` — **zero cursor warp, zero glow/HUD spam, zero focus steal**.
+- **Background track** (default for agent CLI and MCP) isolates sessions and locks each target window. Shared frame clicks require a verified background target, unchanged button and known foreground window. Stop on refusal or takeover.
 - **Bidirectional Return Loop (`voice_say`)** — When a background agent finishes, `voice_say` (`POST /voice/say`) injects the summary straight back into the live Realtime session (turn-collision queued across all 4 dialects) and updates the Floating Island subtitle in `< 5 ms`. When voice is closed, announcements safely buffer without touching the microphone.
 
 ### Supported Live / Realtime & Local Offline Voice Backends
@@ -147,7 +149,7 @@ make bench
 
 ### 1. Install in Orca (Prebuilt Apple Silicon Bundle) or Download Standalone App
 - **Standalone macOS App (no Orca required)**: Download `SkyGlide-standalone-v0.9.2-macos-arm64.dmg` from [`standalone-v0.9.2`](https://github.com/Fishkiller111/orca-skyglide/releases/tag/standalone-v0.9.2), verify `SHA256SUMS.txt`, and drag `SkyGlide.app` into Applications (ad-hoc signed, not notarized).
-- **Orca Plugin**: Open **Orca → Plugins → Install Plugin** and point to `https://github.com/Fishkiller111/orca-skyglide` (or load `./plugin` locally).
+- **Orca Plugin**: Use the [published plugin source](https://github.com/Fishkiller111/orca-skyglide/tree/v0.9.2/plugin) for the matching prebuilt bundle.
 - On first enable, the Orca plugin automatically downloads and SHA-256 verifies `skyglide-macos-arm64-v0.9.2.tar.gz` from [`v0.9.2`](https://github.com/Fishkiller111/orca-skyglide/releases/tag/v0.9.2) into `~/Library/Caches/orca-skyglide/bin/` — zero local Rust or Swift toolchain required.
 
 #### Standalone setup and migration
@@ -190,7 +192,7 @@ Orca plugin users can toggle **Install `/skyglide` Skill** directly in **SkyGlid
 ## Safety, Privacy & Human Takeover
 
 - **Zero Silent Mic Activation**: Neither plugin startup, reload, nor background MCP calls ever open the microphone.
-- **Strict No-Foreground Contract**: Background `observe` / `apply` / `act` / `task` / `workflow` calls never steal keyboard focus, never warp your physical mouse cursor, and never flash glow borders or HUD chrome.
+- **Background safety**: The shared button path checks focus and uses a single AX press. Treat any focus conflict or unknown outcome as a stop signal.
 - **Fail-Closed Risk Approval HUD**: Destructive keywords (`delete`, `remove`, `send`, `pay`, `transfer`, etc.) and dangerous hotkeys (`cmd+q`, etc.) pause behind an amber-rimmed Liquid Glass sheet (`Return` = Allow Once / `Esc` = Deny) and **fail closed** when no UI subscriber is attached. `AXSecureTextField` password inputs are unconditionally refused.
 - **Instant Human Takeover**: Double-tap **`Esc` (`Esc×2` within 450&nbsp;ms)** anywhere on macOS, click **Stop** on the floating HUD, or simply move your physical mouse (`yieldOnMouseMove`).
 - **Loopback Auth & Keychain Isolation**: Both services bind to loopback. Control requests use a per-launch token. Use MCP only with trusted local clients. The app uses its own Keychain entries, the plugin uses Orca `secrets:own`.

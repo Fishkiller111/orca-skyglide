@@ -77,6 +77,22 @@ impl FocusWatch {
     pub fn bounded(&self) -> bool {
         matches!(self.initial, Some((pid, Some(id))) if pid > 0 && id != 0)
     }
+    pub(super) fn protected_window(
+        &self,
+        lease: std::sync::Weak<()>,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Option<crate::platform::ProtectedWindow> {
+        let (pid, Some(window)) = self.initial? else {
+            return None;
+        };
+        (self.bounded() && !self.observed_change()).then(|| crate::platform::ProtectedWindow {
+            pid,
+            window,
+            changed: self.changed.clone(),
+            lease,
+            cancel: cancel.clone(),
+        })
+    }
     pub fn owns_target(&self, pid: i32, window: u32) -> bool {
         self.initial == Some((pid, Some(window)))
     }
@@ -100,16 +116,52 @@ impl FocusWatch {
 // AX exposes ownership but cannot reliably identify who initiated a switch.
 fn record(flag: &AtomicU8, initial: (i32, Option<u32>), sample: Option<(i32, Option<u32>)>) {
     let event = match sample {
-        Some((pid, Some(_))) if pid == initial.0 => 1,
-        Some((pid, _)) if pid != initial.0 => 2,
+        Some((pid, Some(id))) if pid == initial.0 && id != 0 => 1,
+        Some((pid, _)) if pid > 0 && pid != initial.0 => 2,
         _ => 3,
     };
     let _ = flag.compare_exchange(0, event, Ordering::AcqRel, Ordering::Acquire);
 }
 impl Drop for FocusWatch {
     fn drop(&mut self) {
+        // A cancelled caller can drop the future while its AX worker is queued.
+        let _ = self
+            .changed
+            .compare_exchange(0, 3, Ordering::AcqRel, Ordering::Acquire);
         if let Some(m) = self.monitor.take() {
             m.abort();
+        }
+    }
+}
+
+#[cfg(test)]
+mod launch_watch_tests {
+    use super::*;
+    use crate::platform::mock::MockPlatformDriver;
+
+    #[tokio::test]
+    async fn restored_identity_cannot_clear_missing_or_changed_sample() {
+        let driver = MockPlatformDriver::with_demo_desktop();
+        let initial = driver.focus_identity().await.unwrap();
+        let (pid, Some(id)) = initial else { panic!() };
+        for (sample, code, reason) in [
+            (None, 3, "focus_unconfirmed"),
+            (Some((pid, None)), 3, "focus_unconfirmed"),
+            (Some((pid, Some(0))), 3, "focus_unconfirmed"),
+            (Some((0, Some(id))), 3, "focus_unconfirmed"),
+            (Some((pid, Some(id + 1))), 1, "focus_transient_switch"),
+            (Some((pid + 1, Some(id))), 2, "focus_transient_switch"),
+        ] {
+            let watch = FocusWatch {
+                initial: Some(initial),
+                changed: Arc::new(AtomicU8::new(0)),
+                monitor: None,
+                mode: ExecutionMode::Background,
+            };
+            record(&watch.changed, initial, sample);
+            assert_eq!(watch.changed.load(Ordering::Acquire), code);
+            assert_eq!(watch.preserved(&driver).await, Some(false));
+            assert_eq!(watch.reason(), reason);
         }
     }
 }

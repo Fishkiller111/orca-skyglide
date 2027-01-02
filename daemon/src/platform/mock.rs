@@ -34,6 +34,7 @@ pub struct MockDesktopState {
     pub windows: Vec<MockWindowState>,
     pub deny_accessibility: bool,
     pub fail_reads_after_action: bool,
+    pub lose_focus_on_launch_readback: bool,
     /// A previous layout for exactly one observation. Actions see the current tree.
     pub first_layout: Option<(u32, AxNode)>,
     pub simulated_memory_pressure: bool,
@@ -1568,6 +1569,17 @@ impl PlatformDriver for MockPlatformDriver {
 
         let windows = self.list_windows(selector).await?;
         let mut st = self.state.write().await;
+        if st.lose_focus_on_launch_readback
+            && st
+                .actions
+                .last()
+                .is_some_and(|a| a.kind == "launch_background")
+        {
+            st.lose_focus_on_launch_readback = false;
+            for w in &mut st.windows {
+                w.window.is_focused = false;
+            }
+        }
         let all_regular_windows: Vec<WindowInfo> = st
             .windows
             .iter()
@@ -1670,6 +1682,54 @@ impl PlatformDriver for MockPlatformDriver {
             kind: "focus".to_string(),
             target: window.title.clone(),
             detail: format!("wid={}", window.window_id),
+            at: Instant::now(),
+        });
+        self.notify.notify_waiters();
+        Ok(())
+    }
+
+    async fn press_frame_button(
+        &self,
+        window: &WindowInfo,
+        node: &crate::engine::snapshot::IndexedElement,
+        front: super::ProtectedWindow,
+    ) -> Result<(), PlatformError> {
+        let mut state = self.state.write().await;
+        let mut focused = state
+            .windows
+            .iter()
+            .filter(|w| w.app.is_active && w.window.is_focused);
+        let live = focused.next().map(|w| (w.app.pid, w.window.window_id));
+        let denied = || PlatformError::ActionFailed("frame button changed".into());
+        if focused.next().is_some() || !front.permits(live, window) || state.deny_accessibility {
+            return Err(denied());
+        }
+        let w = state
+            .windows
+            .iter_mut()
+            .find(|w| {
+                w.window.window_id == window.window_id
+                    && w.window.pid == window.pid
+                    && !w.window.is_focused
+                    && w.window.is_on_screen
+                    && !w.window.is_popup
+            })
+            .ok_or_else(denied)?;
+        let el = Self::find_node_mut(&mut w.root, &node.path).ok_or_else(denied)?;
+        if el.role != "AXButton"
+            || el.effective_text() != node.label
+            || el.bounds != node.bounds
+            || el.value != node.value
+            || !el.enabled
+            || el.is_secure()
+            || !el.actions.iter().any(|v| v == "AXPress")
+        {
+            return Err(denied());
+        }
+        state.actions.push(RecordedAction {
+            kind: "press".into(),
+            target: node.label.clone(),
+            detail: node.path.clone(),
             at: Instant::now(),
         });
         self.notify.notify_waiters();

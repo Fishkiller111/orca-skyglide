@@ -168,17 +168,36 @@ impl ObserveFrame {
     }
 }
 
+// A content hash is a diff baseline, not a single-use authorization.
+// Keep the publication attached to the cache entry, so eviction revokes it.
+#[derive(Debug)]
+struct Publication {
+    alive: std::sync::Arc<()>,
+    content: String,
+    bundle: Option<String>,
+    background: bool,
+    claimed: bool,
+}
+
+#[derive(Debug)]
+struct Entry {
+    frame: ObserveFrame,
+    query: Option<String>,
+    publication: Option<Publication>,
+}
+
 #[derive(Debug, Default)]
 pub struct FrameCache {
     order: VecDeque<String>,
-    frames: HashMap<String, (ObserveFrame, Option<String>)>,
+    frames: HashMap<String, Entry>,
     latest_by_session_window: HashMap<(String, i32, u32), String>,
 }
 
 impl FrameCache {
     pub fn invalidate_window(&mut self, session: &str, pid: i32, id: u32) {
-        self.frames
-            .retain(|_, (f, _)| f.session != session || f.pid != pid || f.window_id != id);
+        self.frames.retain(|_, e| {
+            e.frame.session != session || e.frame.pid != pid || e.frame.window_id != id
+        });
         self.order.retain(|key| self.frames.contains_key(key));
         self.latest_by_session_window
             .remove(&(session.to_owned(), pid, id));
@@ -211,9 +230,18 @@ impl FrameCache {
         // Keep a bounded filter only for complete observations, evicted with the frame.
         self.frames.insert(
             key.clone(),
-            (frame, query.filter(|q| q.len() <= 512).map(str::to_owned)),
+            Entry {
+                frame,
+                query: query.filter(|q| q.len() <= 512).map(str::to_owned),
+                publication: None,
+            },
         );
-        self.latest_by_session_window.insert(win_key, key);
+        // Retain superseded frames for diffs, never as dispatch authority.
+        if let Some(old) = self.latest_by_session_window.insert(win_key, key)
+            && let Some(entry) = self.frames.get_mut(&old)
+        {
+            entry.publication = None;
+        }
 
         while self.frames.len() > MAX_CACHED_FRAMES {
             if let Some(evicted_id) = self.order.pop_front() {
@@ -224,6 +252,104 @@ impl FrameCache {
                 break;
             }
         }
+    }
+
+    pub(super) fn publish(
+        &mut self,
+        mut frame: ObserveFrame,
+        query: Option<&str>,
+        snap: &Snapshot,
+    ) -> String {
+        if !super::journal::managed() {
+            let id = frame.frame_id.clone();
+            self.insert_observed(frame, query);
+            return id;
+        }
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let publication = Publication {
+            alive: std::sync::Arc::new(()),
+            content: std::mem::replace(&mut frame.frame_id, id.clone()),
+            bundle: snap.app.bundle_id.clone(),
+            background: !snap.window.is_focused
+                && snap.window.is_on_screen
+                && !snap.window.is_popup
+                && snap.window.pid == snap.app.pid
+                && !snap.has_modal_dialog
+                && !snap.truncated,
+            claimed: false,
+        };
+        let key = Self::key(&frame.session, &id);
+        self.insert_observed(frame, query);
+        if let Some(e) = self.frames.get_mut(&key) {
+            e.publication = Some(publication);
+        }
+        id
+    }
+
+    #[cfg(unix)]
+    pub(super) fn claim(&mut self, session: &str, id: &str, drive: bool) -> bool {
+        let Some(p) = self
+            .frames
+            .get_mut(&Self::key(session, id))
+            .and_then(|e| e.publication.as_mut())
+        else {
+            return false;
+        };
+        (drive || p.background) && !std::mem::replace(&mut p.claimed, true)
+    }
+
+    pub(super) fn content_id<'a>(&'a self, frame: &'a ObserveFrame) -> &'a str {
+        self.frames
+            .get(&Self::key(&frame.session, &frame.frame_id))
+            .and_then(|e| e.publication.as_ref())
+            .map_or(&frame.frame_id, |p| &p.content)
+    }
+
+    pub(super) fn claimed_button(
+        &self,
+        session: &str,
+        id: &str,
+        index: usize,
+        snap: &Snapshot,
+        el: &IndexedElement,
+    ) -> Option<std::sync::Weak<()>> {
+        let f = self.get_latest_for_session_window(session, snap.app.pid, snap.window.window_id)?;
+        let p = self
+            .frames
+            .get(&Self::key(session, id))?
+            .publication
+            .as_ref()?;
+        let n = f.find_node(index)?;
+        let w = &snap.window;
+        (p.claimed
+            && p.background
+            && p.bundle == snap.app.bundle_id
+            && f.frame_id == id
+            && f.window_title == w.title
+            && f.window_bounds == w.bounds
+            && f.url == snap.url
+            && f.app_name == snap.app.name
+            && w.pid == f.pid
+            && w.app_name == f.app_name
+            && w.is_on_screen
+            && !w.is_popup
+            && !w.is_focused
+            && !snap.has_modal_dialog
+            && n.path == el.path
+            && n.label == el.label
+            && n.role == el.role
+            && n.value == el.value
+            && n.bounds == el.bounds
+            && n.actions == el.actions
+            && n.selected == el.selected
+            && n.focused == el.focused
+            && el.enabled
+            && !el.secure
+            && el.role == "AXButton"
+            && el.path.starts_with("0.")
+            && el.actions.iter().any(|a| a == "AXPress")
+            && el.bounds.is_some_and(|b| super::page::within(b, w.bounds)))
+        .then(|| std::sync::Arc::downgrade(&p.alive))
     }
 
     pub fn get(&self, frame_id: &str) -> Option<&ObserveFrame> {
@@ -237,7 +363,7 @@ impl FrameCache {
     pub fn get_for_session(&self, session: &str, frame_id: &str) -> Option<&ObserveFrame> {
         self.frames
             .get(&Self::key(&normalize_session_id(Some(session)), frame_id))
-            .map(|(frame, _)| frame)
+            .map(|e| &e.frame)
     }
 
     pub fn get_latest_for_window(&self, pid: i32, window_id: u32) -> Option<&ObserveFrame> {
@@ -252,7 +378,7 @@ impl FrameCache {
     ) -> Option<&ObserveFrame> {
         let norm = normalize_session_id(Some(session));
         let id = self.latest_by_session_window.get(&(norm, pid, window_id))?;
-        self.frames.get(id).map(|(frame, _)| frame)
+        self.frames.get(id).map(|e| &e.frame)
     }
 
     pub(super) fn latest_filtered(
@@ -264,8 +390,8 @@ impl FrameCache {
         let key = self
             .latest_by_session_window
             .get(&(session.to_owned(), pid, window_id))?;
-        let (frame, query) = self.frames.get(key)?;
-        Some((frame, query.as_deref()?))
+        let e = self.frames.get(key)?;
+        Some((&e.frame, e.query.as_deref()?))
     }
 
     pub fn resolve_baseline(&self, since: &str, pid: i32, window_id: u32) -> Option<&ObserveFrame> {
@@ -496,5 +622,87 @@ pub fn parse_frame_node_ref(raw: &str) -> Option<(String, usize)> {
         Some((frame_id.to_string(), node_id))
     } else {
         None
+    }
+}
+
+#[cfg(all(test, unix))]
+mod publication_tests {
+    use super::*;
+    use crate::platform::{ProtectedWindow, WindowInfo};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    };
+
+    #[test]
+    fn replacement_revokes_inflight_permission_without_clearing_other_lanes() {
+        let mut cache = FrameCache::new();
+        let frame = ObserveFrame {
+            frame_id: "same".into(),
+            session: "one".into(),
+            app_name: "synthetic".into(),
+            pid: 12,
+            window_id: 23,
+            window_title: String::new(),
+            url: None,
+            window_bounds: Rect::default(),
+            ts_ms: 1,
+            nodes: vec![],
+        };
+        cache.insert(frame.clone());
+        let token = Arc::new(());
+        let protection = ProtectedWindow {
+            pid: 11,
+            window: 22,
+            changed: Arc::new(AtomicU8::new(0)),
+            lease: Arc::downgrade(&token),
+            cancel: tokio_util::sync::CancellationToken::new(),
+        };
+        let entry = cache
+            .frames
+            .get_mut(&FrameCache::key("one", "same"))
+            .unwrap();
+        entry.publication = Some(Publication {
+            alive: token,
+            content: "raw".into(),
+            bundle: None,
+            background: true,
+            claimed: false,
+        });
+        let target = WindowInfo {
+            window_id: 23,
+            pid: 12,
+            is_on_screen: true,
+            ..Default::default()
+        };
+        assert!(!cache.claim("other", "same", false));
+        assert!(cache.claim("one", "same", false));
+        assert!(!cache.claim("one", "same", false));
+        assert!(!protection.permits(None, &target));
+        assert!(!protection.permits(Some((11, 99)), &target));
+        assert!(!protection.permits(Some((12, 23)), &target));
+        cache.insert(ObserveFrame {
+            session: "other".into(),
+            ..frame.clone()
+        });
+        assert!(protection.permits(Some((11, 22)), &target));
+        let stopped = ProtectedWindow {
+            cancel: tokio_util::sync::CancellationToken::new(),
+            ..protection.clone()
+        };
+        stopped.cancel.cancel();
+        assert!(!stopped.permits(Some((11, 22)), &target));
+        let drift = ProtectedWindow {
+            changed: Arc::new(AtomicU8::new(0)),
+            ..protection.clone()
+        };
+        drift.changed.store(5, Ordering::Release);
+        assert!(!drift.permits(Some((11, 22)), &target));
+        cache.insert(ObserveFrame {
+            frame_id: "replacement".into(),
+            ..frame
+        });
+        assert!(!protection.permits(Some((11, 22)), &target));
+        assert!(cache.get_for_session("one", "same").is_some()); // still a diff baseline
     }
 }

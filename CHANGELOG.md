@@ -5,6 +5,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ---
 
+## [0.9.3] — Unreleased · build 94
+
+- [Source preview and upgrade notes](docs/releases/0.9.3.md). The shared macOS service now rejects focused targets, moved buttons, lost press actions, ambiguous labels and stale frame reuse. Cold client attachment skips account discovery. Explicit interactive drive remains available.
+- [源码预览与升级说明](docs/releases/0.9.3.md#简体中文)。共享后台服务拒绝前台目标、位置变化、按压能力丢失、同名歧义和旧帧复用。面板冷连接不再主动发现账号，保留明确选择的前台操作。
+- Synthetic desktop checks passed. Real desktop and host acceptance remains open. 已通过合成桌面测试，真机与宿主验收尚未完成，当前下载仍为 0.9.2。
+
 ## [0.9.2] — 2026-12-30
 
 - SkyGlide.app build 93 keeps its child alive across Finder-style stdin EOF, checks its identity and reconnects stop/approval controls after restart. The standalone MCP endpoint is `http://127.0.0.1:17441/mcp`. The plugin retains port 17420.
