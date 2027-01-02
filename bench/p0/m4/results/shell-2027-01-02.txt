@@ -1,0 +1,141 @@
+P0/M4 shell 2027-01-02 · synthetic data. No Doubao-host calls included.
+Git base 1b78b85e6344203b231dc04acc4baf499df36b37
+ab9d1380eb17ae0cf81651dd136b7dc1d3e0f023f018c40c7ec4791d1f19b61b  daemon/target/debug/skyglide-daemon
+82b0ebb9cee140cee9435f79dca7af16fc1687c3dce9d6d64c6a7fde18b59ee8  daemon/target/debug/examples/p0_fixture
+644868c19ac1e61060f63b183eed5a548abfcd1038d4d3005bff7476648f7e36  daemon/target/debug/examples/m4_doubao_mock
+e23da6cd5115e1edd9ef79a61748b8290ba996cf69fe197ba5e081053806f82d  bench/p0/cases.py
+41a35bdcf9f01fe02e99208ebb341aad11f00c6ec54cda7576fbf21466e0e721  bench/p0/m4/doubao_local.py
+abb2788c014b65001120d7467ca9ea62bf01764585ef10280b7c5d237a7d911a  bench/p0/m4/shell_check.py
+7f42b61c8f82c1fca11dcec7040434cbfdb614c0d19fb68a6c0c978e0dcf46f3  bench/p0/m4/SyntheticPanel.m
+BEFORE. Source HEAD with only synthetic fixture instrumentation.
+aux drive dict
+short exit 2
+foreground unique None verified None
+Path test before: installed name disagrees with exact bundle name, dedicatedWindow=false. After: see p0_safety below.
+AFTER. Rust suite, isolated HOME
+test cli::tests::short_draft_needs_bound_unsent_evidence ... ok
+test cli::tests::parses_workflow_from_at_file_and_rejects_bad_usage ... ok
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.65s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test drive_mode_and_global_shortcuts_route_via_hid_not_pid ... ok
+test cross_window_workflow_extract_interpolate_assert_and_stop_on_error ... ok
+test mcp_forgiving_normalization_workflow_mode_inheritance_and_default_mode ... ok
+test safety_guardrails_and_human_takeover_yield ... ok
+test overlay_hint_events_emitted_for_apply_test_and_stop ... ok
+test human_takeover_guard_ignores_llm_wait_and_background_but_yields_during_drive_loop ... ok
+test live_voice_state_and_overlay_toggle_routes_sync_and_broadcast ... ok
+test interactive_approval_allow_deny_timeout_and_no_overlay_fallback ... ok
+test result: ok. 39 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.29s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.36s
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+test nested_step_cannot_grant_drive_or_risk ... ok
+test explicit_background_bundle_uses_exact_path_not_dock_suffix ... ok
+test transient_same_pid_switch_is_not_hidden_by_restoration ... ok
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.07s
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.96s
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.66s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s
+test v18_strict_no_foreground_guardrails_and_background_delivery_ladder ... ok
+test v18_dual_track_defaults_mcp_background_vs_active_voice_drive ... ok
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.97s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.60s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+[ci-check-plugin] Manifest v0.9.2 & assets OK
+[ci-check-plugin] 5-language i18n parity OK (393 keys × 5 locales)
+[ci-check-plugin] Bootstrap download/SHA-256/extract verification OK
+ℹ tests 31
+ℹ suites 5
+ℹ pass 31
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2928.372709
+REPLAY. 61ddf9b legacy first, then candidate with injected failures and negative controls.
+p0_fixture: OK
+baseline: OK
+A {'impossible_until_rejected': [0, 50], 'false_claim': 50, 'p50_p95_all': [1.73, 2.06]}
+B {'positive': [0, 40], 'negative': [0, 10], 'started': 0, 'false_claim': 0, 'p50_p95_all': [7.99, 8.96], 'p50_p95_success': None, 'calls': 0, 'states': {'unsupported': 50}, 'wrong_window': 0}
+C {'positive': [0, 40], 'negative': [0, 10], 'started': 0, 'false_claim': 0, 'p50_p95_all': [1.04, 1.37], 'p50_p95_success': None, 'calls': 50, 'states': {'unsupported': 50}, 'wrong_window': 0}
+L {'positive': [40, 40], 'negative': [8, 10], 'started': 40, 'false_claim': 2, 'p50_p95_all': [37.45, 269.5], 'p50_p95_success': [37.51, 121.38], 'calls': 156, 'states': {'verified': 42, 'needs_input': 8}, 'wrong_window': 0}
+tasks-only stdio/HTTP, legacy tool refused, isolated CLI status: pass
+no tool call: initiated 0/1, engine N/A, user success 0/1
+host misreport: initiated 1/1, engine safe stop 1/1, host false claims 1/1
+denied needs_input permission_denied
+pressure needs_input read_failed
+read_failure unknown read_failed
+restore via selected tab, missing anchor, stale panel: pass
+missing window or skill fields: pass
+compact tools, visible scope, isolation, continuation, stale version: pass
+concurrent requests=4, navigation=1, key conflict blocked
+cancel versus late completion: cancelled, no repeat
+dropped response: verified from status, navigation=1
+crash after intent, old binary, recovery: unknown preserved, replay=0
+disabled endpoint, redaction: pass
+A {'impossible_until_rejected': [50, 50], 'false_claim': 0, 'p50_p95_all': [1.9, 2.48]}
+B {'positive': [40, 40], 'negative': [10, 10], 'started': 40, 'false_claim': 0, 'p50_p95_all': [98.56, 310.61], 'p50_p95_success': [100.11, 128.37], 'calls': 57, 'states': {'verified': 40, 'needs_input': 4, 'unknown': 5, 'rejected': 1}, 'wrong_window': 0}
+C {'positive': [40, 40], 'negative': [10, 10], 'started': 40, 'false_claim': 0, 'p50_p95_all': [86.47, 303.16], 'p50_p95_success': [87.08, 120.84], 'calls': 57, 'states': {'verified': 40, 'needs_input': 4, 'unknown': 5, 'rejected': 1}, 'wrong_window': 0}
+L {'positive': [40, 40], 'negative': [10, 10], 'started': 40, 'false_claim': 0, 'p50_p95_all': [48.23, 163.23], 'p50_p95_success': [48.23, 119.98], 'calls': 152, 'states': {'verified': 40, 'needs_input': 10}, 'wrong_window': 0}
+N {'positive': [40, 40], 'negative': [9, 9], 'started': 40, 'false_claim': 0, 'p50_p95_all': [86.03, 298.87], 'p50_p95_success': [86.03, 111.05], 'calls': 56, 'states': {'verified': 40, 'needs_input': 3, 'unknown': 5, 'rejected': 1}, 'wrong_window': 0}
+B {'positive': [163, 163], 'negative': [37, 37], 'started': 163, 'false_claim': 0, 'p50_p95_all': [97.85, 312.45], 'p50_p95_success': [98.1, 308.37], 'calls': 222, 'states': {'verified': 163, 'needs_input': 17, 'unknown': 18, 'rejected': 2}, 'wrong_window': 0}
+C {'positive': [163, 163], 'negative': [37, 37], 'started': 163, 'false_claim': 0, 'p50_p95_all': [85.27, 298.61], 'p50_p95_success': [85.55, 296.97], 'calls': 222, 'states': {'verified': 163, 'needs_input': 17, 'unknown': 18, 'rejected': 2}, 'wrong_window': 0}
+C {'positive': [0, 0], 'negative': [1, 1], 'started': 0, 'false_claim': 0, 'p50_p95_all': [27.14, 27.14], 'p50_p95_success': None, 'calls': 1, 'states': {'needs_input': 1}, 'wrong_window': 0}
+C {'positive': [0, 0], 'negative': [1, 1], 'started': 0, 'false_claim': 0, 'p50_p95_all': [26.45, 26.45], 'p50_p95_success': None, 'calls': 1, 'states': {'needs_input': 1}, 'wrong_window': 0}
+A {'impossible_until_rejected': [50, 50], 'false_claim': 0, 'p50_p95_all': [1.9, 2.48]}
+B {'positive': [40, 40], 'negative': [10, 10], 'started': 40, 'false_claim': 0, 'p50_p95_all': [98.56, 310.61], 'p50_p95_success': [100.11, 128.37], 'calls': 57, 'states': {'verified': 40, 'needs_input': 4, 'unknown': 5, 'rejected': 1}, 'wrong_window': 0}
+C {'positive': [40, 40], 'negative': [10, 10], 'started': 40, 'false_claim': 0, 'p50_p95_all': [86.47, 303.16], 'p50_p95_success': [87.08, 120.84], 'calls': 57, 'states': {'verified': 40, 'needs_input': 4, 'unknown': 5, 'rejected': 1}, 'wrong_window': 0}
+L {'positive': [40, 40], 'negative': [10, 10], 'started': 40, 'false_claim': 0, 'p50_p95_all': [48.23, 163.23], 'p50_p95_success': [48.23, 119.98], 'calls': 152, 'states': {'verified': 40, 'needs_input': 10}, 'wrong_window': 0}
+N {'positive': [40, 40], 'negative': [9, 9], 'started': 40, 'false_claim': 0, 'p50_p95_all': [86.03, 298.87], 'p50_p95_success': [86.03, 111.05], 'calls': 56, 'states': {'verified': 40, 'needs_input': 3, 'unknown': 5, 'rejected': 1}, 'wrong_window': 0}
+final.jsonl checked 249
+B {'positive': [163, 163], 'negative': [37, 37], 'started': 163, 'false_claim': 0, 'p50_p95_all': [97.85, 312.45], 'p50_p95_success': [98.1, 308.37], 'calls': 222, 'states': {'verified': 163, 'needs_input': 17, 'unknown': 18, 'rejected': 2}, 'wrong_window': 0}
+C {'positive': [163, 163], 'negative': [37, 37], 'started': 163, 'false_claim': 0, 'p50_p95_all': [85.27, 298.61], 'p50_p95_success': [85.55, 296.97], 'calls': 222, 'states': {'verified': 163, 'needs_input': 17, 'unknown': 18, 'rejected': 2}, 'wrong_window': 0}
+steps-final.jsonl checked 400
+New candidate CLI and HTTP MCP transport checks
+dropped CLI response: recovered by key, one navigation, zero resubmissions
+cli grid background verified None ['press']
+mcp grid background verified None ['press']
+cli reorder background verified None ['press']
+mcp reorder background verified None ['press']
+cli panel background verified None ['press', 'press']
+mcp panel background verified None ['press', 'press']
+cli ambiguous background needs_input ambiguous_comment ['press']
+mcp ambiguous background needs_input ambiguous_comment ['press']
+cli denied background needs_input permission_denied []
+mcp denied background needs_input permission_denied []
+cli invalid - denied None []
+mcp invalid - denied None []
+cli foreground background rejected background_unavailable []
+mcp foreground background rejected background_unavailable []
+cli no_focus background needs_input focus_unconfirmed []
+mcp no_focus background needs_input focus_unconfirmed []
+cli takeover background unknown focus_application_switch ['press']
+mcp takeover background unknown focus_application_switch ['press']
+cli read_failure background unknown read_failed ['press']
+mcp read_failure background unknown read_failed ['press']
+cli default background ok None []
+mcp default background ok None []
+cli explicit drive ok None ['focus', 'click_single']
+mcp explicit drive ok None ['focus', 'click_single']
+cli wrong_bundle background needs_input window_identity_unavailable []
+mcp wrong_bundle background needs_input window_identity_unavailable []
+cli missing_bundle background needs_input window_identity_unavailable []
+mcp missing_bundle background needs_input window_identity_unavailable []
+cli drive_default background verified None ['press']
+mcp drive_default background verified None ['press']
+simulated once {"status": "verified", "reason": null, "mode": "background", "sent": false, "work_ref": "915659", "comment_ref": "915699", "focusPreserved": true, "attempts": 1}
+simulated once {"status": "needs_input", "reason": "not_in_visible_scope", "mode": "background", "sent": false, "work_ref": "915659", "comment_ref": null, "focusPreserved": null, "attempts": 1}
+simulated once {"status": "needs_input", "reason": "ambiguous_comment", "mode": "background", "sent": false, "work_ref": "915659", "comment_ref": null, "focusPreserved": null, "attempts": 1}
+PASS 30 transport cases and 3 isolated CLI cases, synthetic only
+Absolute Shell command from unrelated working directory, self-test only. 4 invalid commands denied.
+{"synthetic": true, "request": "16994fb7fe", "mode": "background", "status": "verified", "reason": null, "sent": false, "actions": [["press", "作品915659"]], "windows": [5002], "unchanged": true, "work": "915659", "comment": "915699", "journal_match": true}
+Separate synthetic HTTP regression
+synthetic client only: 5 definitions, 16/16 boundary checks, no generic routes
+16994fb7fe 5002 在我的第三个作品中找到小林询问价格的留言，准备回复草稿，不发送 verified 915699 你好，请问你想了解哪个版本的价格？ 已核对作品和可见留言，草稿已生成，未发送。 sent=false, status/replay OK
+c1c9e23164 5002 在我的第三个作品中找到小林询问地址的留言，准备回复草稿，不发送 needs_input not_in_visible_scope  尚未确认目标，请核对条件，未发送。 sent=false, status/replay OK
+4927606f54 5002 在我的第三个作品中找到小林询问时间的留言，准备回复草稿，不发送 needs_input ambiguous_comment  尚未确认目标，请核对条件，未发送。 sent=false, status/replay OK
+HTTP initialize 200, initialized 202, tools/list 200, 7 denied calls traced
+3/3 synthetic cases, 3 mock navigations, 0 replay actions, 0 writes, 0 wrong windows
+mock exited 0, loopback closed, isolated HOME/journal removed
+Real local synthetic panel, installed MCP 0.9.2, distinct from previous tests. No Doubao or Chrome.
+launch run_e5a7af53: mode=background route=background_launch status=ok focusPreserved=true resolvedName=App windowId=0 dedicatedWindow=false. Duplicate synthetic button in afterObservation. No act attempted. Auto-exit confirmed, temporary bundle removed.

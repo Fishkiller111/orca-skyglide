@@ -1,0 +1,24 @@
+[installed, read-only; no status with checkFocus, no GUI]
+watch root: <project>/plugin only; source unchanged
+before: {'status': 'running', 'devChangeCount': 2, 'restarts': 0, 'isDev': True} after: {'status': 'running', 'devChangeCount': 2, 'restarts': 0, 'isDev': True}
+same PID and start time: yes (plugin and LaunchAgent); installed hashes unchanged
+legacy {17420: 'idle', 17441: 'absent'}
+[isolated candidate only]
+SHA-256 056122dcf8bf816304044557f28bce1a135321b2d11d503097533b6740f058bc
+Orca plugin check: True 17 scenarios
+homeReady, homeMissingAccessibility, activeModeIdle, activeModeRunning, activeModeLiveVoiceCall, activeWithHandoff, activeModePendingApproval, settingsVoiceHub, settingsEngineTab, settingsSystemTab, settingsLocalizedZhCN, settingsLocalizedRu, bootstrapping, bootstrapError, voicePresetsDownloading, voicePresetsCloudTab, settingsCloudRealtimeActive
+mock SDK + CLI + MCP + console cceef499 voice open/close, preview HUD, SSE, no microphone
+explicit drive kept separate from agent default; concurrent reconnect did not spawn
+authenticated overlay WebSocket upgrade 101; invalid upstream, no audio
+overlay auth, Origin, restricted routes, busy/idle and teardown passed
+service missing -> error, no auto-spawn, explicit reconnect defaults background
+OK
+handoff: unknown, busy, idle listener, active, loaded, lock, duplicate, failed grant refused; offline swap and rollback byte-identical
+detached job counted busy until settlement, unknown outcome, no resend
+[affected Rust suites, not the entire test collection]
+Running tests/engine_tests.rs
+test result: ok. 39 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.77s
+Running tests/realtime_tests.rs
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.96s
+Running tests/voice_bridge_tests.rs
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.60s

@@ -35,7 +35,7 @@ fn definitions() -> Value {
     ];
     Value::Array([request,by_id,observe,resume,cancel].into_iter().enumerate().map(|(i,schema)|json!({"name":NAMES[i],"description":descriptions[i],"inputSchema":schema})).collect())
 }
-pub(super) async fn rpc(
+pub(crate) async fn rpc(
     engine: Arc<SkyGlideEngine>,
     owner: &str,
     req: JsonRpcRequest,

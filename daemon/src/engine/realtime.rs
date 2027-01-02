@@ -1419,6 +1419,22 @@ pub async fn execute_realtime_tool_with_media(
     // Active Voice Mode explicitly defaults to `safety.default_mode` (e.g. `drive` foreground)
     // rather than MCP/CLI's `agent_default_mode` (`background`).
     let active_default_mode = engine.config.read().await.safety.default_mode;
+    #[cfg(unix)]
+    if super::journal::managed() {
+        if engine.driver.permissions().await.platform != "mock-macos"
+            && !super::shared::real_ready().await
+        {
+            return RealtimeToolExecution {
+                ok: false,
+                summary: "shared service not active".into(),
+                result: json!({"ok":false,"error":"service_not_active"}),
+                image_jpeg_b64: None,
+            };
+        }
+        // A remote model cannot promote a user-selected background lane.
+        args.insert("mode".into(), json!(active_default_mode));
+        args.insert("session".into(), json!("voice-console"));
+    }
     match dispatch_tool_call_with_default_mode(engine, Value::Object(args), active_default_mode)
         .await
     {

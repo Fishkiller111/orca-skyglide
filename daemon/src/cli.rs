@@ -69,6 +69,7 @@ pub fn usage_text() -> &'static str {
      Global options:\n\
        --url <URL>     MCP endpoint URL (default: $SKYGLIDE_MCP_URL or loopback /mcp on 17441 for the app, 17420 for the plugin)\n\
        --port <PORT>   Daemon loopback port shorthand (sets http://127.0.0.1:<PORT>/mcp)\n\
+       --shared CLIENT Must be first. Use authenticated private service only (status, draft*, scoped observe/act).\n\
        --compact       Print compact single-line JSON output\n\
        -h, --help      Show this help message\n\
      \n\
@@ -85,6 +86,8 @@ pub fn usage_text() -> &'static str {
                                                             Execute deterministic DSL commands in isolated session lane (defaults to background mode)\n\
        apply <app> <json-or-@file> [--session <id>] [--mode background|drive|preview] [--allow-risky] [--no-observe] [--observe-query <q>] [--observe-max-nodes <n>] [--no-diff]\n\
                                                             Execute Layer 0 declarative batch form/action JSON\n\
+       draft <goal> --window-id <id> --request-id <key>    Background only, local draft, never send\n\
+       draft-status --request-id <key>                       Read only, including after a lost response\n\
        draft|draft-status|draft-observe|draft-continue|draft-cancel <json-or-@file>   Local draft skill on /mcp/tasks (background, no send)\n\
        task <goal> [--session <id>] [--app <app>] [--mode background|drive|preview] [--allow-risky]\n\
                                                             Run natural-language goal via Layer 0/1 planner\n\
@@ -237,6 +240,10 @@ pub fn parse_cli_args(args: &[String], default_url: &str) -> Result<CliInvocatio
         "launch" => parse_launch_cmd(rest)?,
         "act" => parse_act_cmd(rest)?,
         "apply" => parse_apply_cmd(rest)?,
+        "draft" if rest.len() > 1 => parse_short_draft(rest)?,
+        "draft-status" if rest.len() == 2 && rest[0] == "--request-id" => {
+            json!({"op":"draft","tool":"skyglide_status","lookup":request_id(&rest[1])?})
+        }
         "draft" | "draft-status" | "draft-observe" | "draft-continue" | "draft-cancel" => {
             let [spec] = rest else {
                 return Err(CliError::Usage(
@@ -270,12 +277,67 @@ pub fn parse_cli_args(args: &[String], default_url: &str) -> Result<CliInvocatio
         }
     };
 
+    if tool_args["op"] == "draft" && save_image.is_some() {
+        return Err(CliError::Usage("draft has no image output".into()));
+    }
     Ok(CliInvocation {
         url,
         compact,
         save_image,
         tool_args: Some(tool_args),
     })
+}
+
+fn request_id(s: &str) -> Result<&str, CliError> {
+    if s.is_empty()
+        || s.len() > 128
+        || !s
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+    {
+        return Err(CliError::Usage("invalid --request-id".into()));
+    }
+    Ok(s)
+}
+
+/// The short form never invokes the general task planner or accepts an action DSL.
+pub fn parse_short_draft(args: &[String]) -> Result<Value, CliError> {
+    let usage = || {
+        CliError::Usage(
+            "draft <goal> --window-id <id> --request-id <key> [--mode background]".into(),
+        )
+    };
+    let (goal, mut flags) = args.split_first().ok_or_else(usage)?;
+    if goal.trim().is_empty() || goal.starts_with(['-', '@']) {
+        return Err(usage());
+    }
+    let (mut window, mut key, mut mode) = (None, None, false);
+    while let [flag, value, tail @ ..] = flags {
+        match flag.as_str() {
+            "--window-id" if window.is_none() => {
+                window = Some(
+                    value
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|id| *id > 0)
+                        .ok_or_else(usage)?,
+                );
+            }
+            "--request-id" if key.is_none() => key = Some(request_id(value)?),
+            "--mode" if !mode && value == "background" => mode = true,
+            _ => return Err(usage()),
+        }
+        flags = tail;
+    }
+    if !flags.is_empty() {
+        return Err(usage());
+    }
+    Ok(
+        json!({"op":"draft", "tool":"skyglide_task", "short":true, "request":{
+            "goal":goal, "windowId":window.ok_or_else(usage)?, "request_id":key.ok_or_else(usage)?,
+            "mode":"background"
+        }}),
+    )
 }
 
 fn parse_status_cmd(args: &[String]) -> Result<Value, CliError> {
@@ -650,6 +712,12 @@ fn parse_act_cmd(args: &[String]) -> Result<Value, CliError> {
             continue;
         }
         match args[i].as_str() {
+            "--pid" => {
+                let v = take_opt_value(args, &mut i, "--pid")?
+                    .parse::<i32>()
+                    .map_err(|_| CliError::Usage("invalid PID".into()))?;
+                map.insert("pid".into(), json!(v));
+            }
             "--mode" => {
                 let raw = take_opt_value(args, &mut i, "--mode")?;
                 map.insert("mode".to_string(), json!(validate_mode(&raw)?));
@@ -1382,7 +1450,11 @@ fn parse_voice_say_cmd(args: &[String]) -> Result<Value, CliError> {
 
 // The local CLI retains its own server-issued capability across invocations.
 // The JSON request cannot select another caller or an arbitrary MCP tool.
-async fn draft_session(client: &reqwest::Client, endpoint: &str) -> Result<String, CliError> {
+async fn draft_session(
+    client: &reqwest::Client,
+    endpoint: &str,
+    lookup: bool,
+) -> Result<String, CliError> {
     use crate::engine::journal::{digest, private_file, root};
     use std::io::{Read, Write};
     let err = |e: std::io::Error| CliError::Runtime(e.to_string());
@@ -1408,6 +1480,11 @@ async fn draft_session(client: &reqwest::Client, endpoint: &str) -> Result<Strin
     let mut owner = String::new();
     f.read_to_string(&mut owner).map_err(err)?;
     if owner.is_empty() {
+        if lookup {
+            return Err(CliError::Runtime(
+                "task session unavailable; do not resubmit".into(),
+            ));
+        }
         let init = json!({
             "jsonrpc":"2.0","id":0,"method":"initialize",
             "params":{"protocolVersion":crate::mcp::MCP_PROTOCOL_VERSION,"capabilities":{},
@@ -1415,6 +1492,7 @@ async fn draft_session(client: &reqwest::Client, endpoint: &str) -> Result<Strin
         });
         let response = client
             .post(endpoint)
+            .timeout(Duration::from_secs(3))
             .json(&init)
             .send()
             .await
@@ -1427,80 +1505,53 @@ async fn draft_session(client: &reqwest::Client, endpoint: &str) -> Result<Strin
             .filter(|s| uuid::Uuid::parse_str(s).is_ok())
             .ok_or_else(|| CliError::Runtime("missing task session".into()))?
             .to_owned();
+        let hello: Value = response
+            .json()
+            .await
+            .map_err(|_| CliError::Runtime("invalid task handshake".into()))?;
+        if hello["id"] != 0 || hello["result"]["serverInfo"]["name"] != "skyglide-draft" {
+            return Err(CliError::Runtime("unexpected task service".into()));
+        }
         f.write_all(owner.as_bytes()).map_err(err)?;
         f.sync_all().map_err(err)?;
     }
+    uuid::Uuid::parse_str(&owner).map_err(|_| CliError::Runtime("invalid task session".into()))?;
     Ok(owner)
 }
-pub async fn execute_cli(inv: &CliInvocation) -> Result<String, CliError> {
-    let Some(ref tool_args) = inv.tool_args else {
-        return Ok(usage_text().to_string());
-    };
 
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(60))
-        .build()
-        .map_err(|e| CliError::Runtime(format!("failed to build HTTP client: {e}")))?;
-
-    if inv.url == STANDALONE_MCP_URL {
-        // Never route a standalone action to an unrelated listener or a plugin after quit.
-        let unavailable = || {
-            CliError::Runtime(
-                "Open the matching SkyGlide.app and wait for its engine on 127.0.0.1:17441".into(),
-            )
-        };
-        let health: Value = client
-            .get("http://127.0.0.1:17441/health")
-            .timeout(Duration::from_secs(2))
-            .send()
-            .await
-            .and_then(|r| r.error_for_status())
-            .map_err(|_| unavailable())?
-            .json()
-            .await
-            .map_err(|_| unavailable())?;
-        if health["service"] != "skyglide-daemon"
-            || health["standalone"] != true
-            || health["version"] != env!("CARGO_PKG_VERSION")
-        {
-            return Err(unavailable());
-        }
+fn verify_draft_reply(payload: &Value, id: &str, window: Option<&Value>) -> Result<(), CliError> {
+    if payload["task_id"] != id
+        || payload["sent"] != false
+        || window.is_some_and(|w| payload["windowId"] != *w || payload["mode"] != "background")
+        || (payload["status"] == "verified"
+            && (payload["completed_scope"] != "draft_only"
+                || payload["focusPreserved"] != true
+                || ["draft", "comment_ref", "work_ref"]
+                    .iter()
+                    .any(|key| payload[key].as_str().is_none_or(str::is_empty))))
+    {
+        return Err(CliError::Runtime(
+            "unconfirmed task evidence; do not resubmit".into(),
+        ));
     }
+    Ok(())
+}
 
-    let draft = tool_args["op"] == "draft";
-    let mut endpoint = inv.url.clone();
-    let mut session = None;
-    if draft {
-        if !endpoint.ends_with("/mcp/tasks") {
-            endpoint = format!("{}/tasks", endpoint.trim_end_matches('/'));
-        }
-        session = Some(draft_session(&client, &endpoint).await?);
-    }
-    let rpc_body = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {
-            "name": if draft {tool_args["tool"].as_str().unwrap_or_default()} else {"skyglide"},
-            "arguments": if draft {&tool_args["request"]} else {tool_args}
-        }
-    });
-
-    let mut post = client.post(&endpoint);
-    if let Some(session) = session {
-        post = post.header("Mcp-Session-Id", session);
-    }
+async fn read_tool_response(
+    post: reqwest::RequestBuilder,
+    endpoint: &str,
+    rpc_body: &Value,
+    draft: bool,
+) -> Result<(Value, Value), CliError> {
     let resp = post
         .header("Accept", "application/json")
-        .json(&rpc_body)
+        .json(rpc_body)
         .send()
         .await
         .map_err(|e| {
             CliError::Runtime(format!(
                 "failed to reach SkyGlide daemon at {}: {e} (ensure SkyGlide is running)",
-                inv.url
+                endpoint
             ))
         })?;
 
@@ -1511,6 +1562,11 @@ pub async fn execute_cli(inv: &CliInvocation) -> Result<String, CliError> {
         .map_err(|e| CliError::Runtime(format!("failed to read daemon response: {e}")))?;
 
     if !status.is_success() {
+        if draft {
+            return Err(CliError::Runtime(format!(
+                "task HTTP {status}; do not resubmit"
+            )));
+        }
         return Err(CliError::Runtime(format!(
             "daemon returned HTTP {status}: {}",
             body_text.trim()
@@ -1519,6 +1575,9 @@ pub async fn execute_cli(inv: &CliInvocation) -> Result<String, CliError> {
 
     let rpc_resp: Value = serde_json::from_str(&body_text)
         .map_err(|e| CliError::Runtime(format!("invalid JSON-RPC response from daemon: {e}")))?;
+    if draft && (rpc_resp["id"] != 1 || rpc_resp["jsonrpc"] != "2.0") {
+        return Err(CliError::Runtime("unconfirmed task response".into()));
+    }
 
     if let Some(err) = rpc_resp.get("error") {
         let msg = err
@@ -1548,7 +1607,7 @@ pub async fn execute_cli(inv: &CliInvocation) -> Result<String, CliError> {
         return Err(CliError::Runtime(msg.to_string()));
     }
 
-    let mut payload = if let Some(structured) = result.get("structuredContent") {
+    let payload = if let Some(structured) = result.get("structuredContent") {
         structured.clone()
     } else if let Some(text) = result
         .get("content")
@@ -1562,6 +1621,134 @@ pub async fn execute_cli(inv: &CliInvocation) -> Result<String, CliError> {
         result.clone()
     };
 
+    Ok((payload, rpc_resp))
+}
+
+pub async fn execute_cli(inv: &CliInvocation) -> Result<String, CliError> {
+    execute_via(inv, None).await
+}
+async fn execute_via(
+    inv: &CliInvocation,
+    shared: Option<(reqwest::Client, String)>,
+) -> Result<String, CliError> {
+    let Some(ref tool_args) = inv.tool_args else {
+        return Ok(usage_text().to_string());
+    };
+
+    let draft = tool_args["op"] == "draft";
+    let builder = reqwest::Client::builder();
+    let client = if let Some((c, _)) = &shared {
+        c.clone()
+    } else {
+        if draft {
+            builder.retry(reqwest::retry::never())
+        } else {
+            builder
+        }
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|e| CliError::Runtime(format!("failed to build HTTP client: {e}")))?
+    };
+
+    if inv.url == STANDALONE_MCP_URL {
+        // Never route a standalone action to an unrelated listener or a plugin after quit.
+        let unavailable = || {
+            CliError::Runtime(
+                "Open the matching SkyGlide.app and wait for its engine on 127.0.0.1:17441".into(),
+            )
+        };
+        let health: Value = client
+            .get("http://127.0.0.1:17441/health")
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(|_| unavailable())?
+            .json()
+            .await
+            .map_err(|_| unavailable())?;
+        if health["service"] != "skyglide-daemon"
+            || health["standalone"] != true
+            || health["version"] != env!("CARGO_PKG_VERSION")
+        {
+            return Err(unavailable());
+        }
+    }
+
+    let mut endpoint = inv.url.clone();
+    let mut session = None;
+    let mut expected_task = None;
+    let mut arguments = if draft {
+        tool_args["request"].clone()
+    } else {
+        tool_args.clone()
+    };
+    if draft {
+        if shared.is_none() && !endpoint.ends_with("/mcp/tasks") {
+            endpoint = format!("{}/tasks", endpoint.trim_end_matches('/'));
+        }
+        let lookup = tool_args["lookup"].as_str();
+        let owner = if let Some((_, o)) = &shared {
+            o.clone()
+        } else {
+            draft_session(&client, &endpoint, lookup.is_some()).await?
+        };
+        if let Some(key) = lookup {
+            arguments = json!({"task_id":crate::engine::draft::request_key(&owner,key)});
+        }
+        expected_task = arguments["request_id"]
+            .as_str()
+            .map(|k| crate::engine::draft::request_key(&owner, k))
+            .or_else(|| arguments["task_id"].as_str().map(String::from));
+        if shared.is_none() {
+            session = Some(owner);
+        }
+    }
+    // Short form: one submission, then bounded read-only queries on the same
+    // capability. A transport failure never returns to submission.
+    let short = tool_args["short"] == true;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(7);
+    let mut query = false;
+    let (mut payload, reply) = loop {
+        let rpc_body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": if query {"skyglide_status"} else if draft {tool_args["tool"].as_str().unwrap_or_default()} else {"skyglide"},
+                "arguments": arguments
+            }
+        });
+
+        let mut post = client.post(&endpoint);
+        if let Some(session) = &session {
+            post = post.header("Mcp-Session-Id", session);
+        }
+        if short {
+            post = post.timeout(deadline.saturating_duration_since(tokio::time::Instant::now()));
+        }
+        let (payload, rpc_resp) = read_tool_response(post, &endpoint, &rpc_body, draft).await?;
+        if let Some(id) = &expected_task {
+            verify_draft_reply(
+                &payload,
+                id,
+                short.then_some(&tool_args["request"]["windowId"]),
+            )?;
+            if short
+                && crate::engine::journal::active(&payload)
+                && tokio::time::Instant::now() + Duration::from_millis(100) < deadline
+            {
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                query = true;
+                arguments = json!({"task_id":id});
+                continue;
+            }
+        }
+        break (payload, rpc_resp);
+    };
+    let result = &reply["result"];
     // Never dump raw megabytes of base64 to stdout; save image cleanly when `--save-image` is given.
     if let Value::Object(ref mut map) = payload {
         map.remove("screenshotBase64");
@@ -1602,6 +1789,48 @@ pub async fn execute_cli(inv: &CliInvocation) -> Result<String, CliError> {
 }
 
 pub async fn run_cli(args: &[String]) -> i32 {
+    #[cfg(unix)]
+    if args.first().is_some_and(|s| s == "--shared") {
+        let result = async {
+            let name = args
+                .get(1)
+                .ok_or_else(|| CliError::Usage("--shared CLIENT COMMAND".into()))?;
+            let mut rest = args[2..].to_vec();
+            let mut key = None;
+            if rest.first().is_some_and(|a| a == "act")
+                && let Some(i) = rest.iter().position(|a| a == "--request-id")
+            {
+                if i + 1 >= rest.len() {
+                    return Err(CliError::Usage("missing request id".into()));
+                }
+                key = Some(rest.remove(i + 1));
+                rest.remove(i);
+            }
+            let mut inv = parse_cli_args(&rest, "http://localhost/mcp")?;
+            if inv.url != "http://localhost/mcp" {
+                return Err(CliError::Usage(
+                    "no endpoint override in shared mode".into(),
+                ));
+            }
+            if let (Some(a), Some(k)) = (&mut inv.tool_args, key) {
+                a["request_id"] = json!(k);
+            }
+            let c = crate::engine::shared::client(name)
+                .map_err(|_| CliError::Runtime("shared service or grant unavailable".into()))?;
+            execute_via(&inv, Some(c)).await
+        }
+        .await;
+        return match result {
+            Ok(s) => {
+                println!("{s}");
+                0
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                e.exit_code()
+            }
+        };
+    }
     let bundled = crate::config::is_bundled_engine();
     let default_url = std::env::var("SKYGLIDE_MCP_URL")
         .ok()
@@ -1629,6 +1858,11 @@ pub async fn run_cli(args: &[String]) -> i32 {
         }
         Err(e) => {
             eprintln!("error: {e}");
+            if inv.tool_args.as_ref().is_some_and(|a| a["short"] == true) {
+                eprintln!(
+                    "Result unconfirmed. Only query draft-status --request-id with the original key and endpoint; never resubmit."
+                );
+            }
             e.exit_code()
         }
     }
@@ -1646,6 +1880,32 @@ mod tests {
 
     fn sv(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn short_draft_needs_bound_unsent_evidence() {
+        let ok = json!({"task_id":"id","mode":"background","windowId":42,"status":"verified",
+            "draft":"reply","comment_ref":"C","work_ref":"W","sent":false,
+            "completed_scope":"draft_only","focusPreserved":true});
+        assert!(verify_draft_reply(&ok, "id", Some(&json!(42))).is_ok());
+        for (key, bad) in [
+            ("task_id", json!("other")),
+            ("mode", json!("drive")),
+            ("windowId", json!(12)),
+            ("sent", json!(true)),
+            ("focusPreserved", json!(false)),
+            ("completed_scope", json!("other")),
+            ("work_ref", Value::Null),
+            ("comment_ref", json!("")),
+            ("draft", Value::Null),
+        ] {
+            let mut r = ok.clone();
+            r[key] = bad;
+            assert!(
+                verify_draft_reply(&r, "id", Some(&json!(42))).is_err(),
+                "{key}"
+            );
+        }
     }
 
     #[test]

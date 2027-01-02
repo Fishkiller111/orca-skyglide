@@ -25,7 +25,7 @@ if ! (cd "$old" 2>/dev/null && echo 'c64172e4ec1c6fd4659f3097797fbaa0e23e52245d5
     old="$out/old"
     mkdir -p "$old/daemon/examples"
     git archive "$base" daemon | tar -x -C "$old"
-    sed -e '/s.deny_accessibility =/d' -e '/s.simulated_memory_pressure =/d' -e '/s.fail_reads_after_action =/d' \
+    sed -e '/^    #\[cfg(unix)\]/,/^    } else {/d' -e '/^        let _ = input.next_line().await;$/ { n; d; }' -e '/s.deny_accessibility =/d' -e '/s.simulated_memory_pressure =/d' -e '/s.fail_reads_after_action =/d' -e '/if kind == "reorder" {/,/^        }/d' \
         -e 's/s.navigation_windows.iter().any(|\&id|id!=5002)/!s.windows[1].root.children.is_empty()/' \
         -e 's/"navigation_windows":s.navigation_windows,//' \
         daemon/examples/p0_fixture.rs > "$old/daemon/examples/p0_fixture.rs"

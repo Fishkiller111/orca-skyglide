@@ -36,11 +36,27 @@ async fn main() {
         s.deny_accessibility = kind == "denied";
         s.simulated_memory_pressure = kind == "pressure";
         s.fail_reads_after_action = kind == "read_failure";
+        s.clipboard = "synthetic-marker".into();
+        if kind == "foreground" || kind == "no_focus" {
+            s.windows[0].app.is_active = false;
+            s.windows[0].window.is_focused = false;
+        }
+        if kind == "reorder" {
+            s.first_layout = Some((5002, serde_json::from_value(data["first"].clone()).unwrap()));
+        }
         let w = &mut s.windows[1];
+        if kind == "foreground" {
+            w.app.is_active = true;
+            w.window.is_focused = true;
+        }
         w.root = serde_json::from_value(data["home"].clone()).unwrap();
         w.app.name = "Google Chrome".into();
         w.window.app_name = w.app.name.clone();
-        w.app.bundle_id = Some("com.google.Chrome".into());
+        w.app.bundle_id = match kind.as_str() {
+            "wrong_bundle" => Some("invalid.browser".into()),
+            "missing_bundle" => None,
+            _ => Some("com.google.Chrome".into()),
+        };
         w.window.url = Some("https://www.douyin.com/user/self".into());
         if kind == "scaled" {
             scale(&mut w.root);
@@ -48,6 +64,7 @@ async fn main() {
         }
         let mut twin = w.clone();
         twin.window.window_id = 9002;
+        twin.window.is_focused = false;
         if kind == "other_pid" {
             twin.window.pid = 3002;
             twin.app.pid = 3002;
@@ -56,6 +73,7 @@ async fn main() {
         s.windows.insert(1, twin);
     }
     let d = driver.clone();
+    let drive_default = kind == "drive_default";
     let handle = tokio::spawn(async move {
         for step in 1..=2 {
             while d.recorded_actions().await.len() < step {
@@ -86,14 +104,24 @@ async fn main() {
     });
     let mut cfg = RuntimeConfig::default();
     cfg.planner.auto_prewarm = false;
+    if drive_default {
+        cfg.safety.agent_default_mode = skyglide_daemon::config::ExecutionMode::Drive;
+    }
     let engine = Arc::new(SkyGlideEngine::new(
         driver.clone(),
         Arc::new(RwLock::new(cfg)),
     ));
-    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    println!("{}", socket.local_addr().unwrap().port());
-    tokio::spawn(async move { axum::serve(socket, build_router(engine)).await.unwrap() });
-    let _ = input.next_line().await;
+    #[cfg(unix)]
+    if std::env::args().nth(1).as_deref() == Some("--shared-fixture") {
+        skyglide_daemon::engine::shared::serve(engine)
+            .await
+            .unwrap();
+    } else {
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        println!("{}", socket.local_addr().unwrap().port());
+        tokio::spawn(async move { axum::serve(socket, build_router(engine)).await.unwrap() });
+        let _ = input.next_line().await;
+    }
     handle.abort();
     let actions: Vec<_> = driver
         .recorded_actions()
@@ -105,6 +133,7 @@ async fn main() {
     let s = driver.state.read().await;
     println!(
         "{}",
-        json!({"actions":actions,"foreground":foreground,"wrong_window":s.navigation_windows.iter().any(|&id|id!=5002),"navigation_windows":s.navigation_windows,"cursor":s.cursor})
+        json!({"actions":actions,"foreground":foreground,"wrong_window":s.navigation_windows.iter().any(|&id|id!=5002),"navigation_windows":s.navigation_windows,"cursor":s.cursor,
+          "clipboard_unchanged":s.clipboard=="synthetic-marker","kinds":s.actions.iter().map(|a| &a.kind).collect::<Vec<_>>()})
     );
 }

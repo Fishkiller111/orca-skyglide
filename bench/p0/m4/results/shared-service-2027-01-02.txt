@@ -1,0 +1,65 @@
+[native Aqua service, real CLI + simulated host protocol roles]
+cli 10e4345f interactive standby
+simulated host orca 10e4345f background 6
+simulated host codex 10e4345f background 6
+simulated host doubao 10e4345f tasks 6
+simulated host agent 10e4345f tasks 6
+reconnect ('codex', '10e4345f', 'background', 6) same after all clients exit True
+unauthenticated list rejected 403
+installed digest matches candidate True
+plugin worker status with mock SDK: 10e4345f orca acceptingActions=false
+launchd parent=1 runs=1 uid=console active=false legacyListener=true accessibilityTrusted=false
+directory 0700; socket and client grants 0600; service IP sockets at inspection 0
+AXFocusedApplication not queried (not trusted), panel starts=0, actions=0
+[isolated Aqua job with same candidate, random label and private HOME]
+isolated label local.skyglide.test.ae88188e7143
+{"acceptingActions": false, "accessibilityTrusted": false, "client": "cli", "enabled": false, "instance": "4bc23813...", "legacyListener": true, "mock": false, "mode": "background", "scope": "interactive", "service": "skyglide-shared", "transport": "unix", "version": "0.9.2"}
+standby: legacy listener or Accessibility unavailable
+installed
+manifest validated
+{"acceptingActions": false, "accessibilityTrusted": false, "client": "cli", "enabled": false, "instance": "4bc23813...", "legacyListener": true, "mock": false, "mode": "background", "scope": "interactive", "service": "skyglide-shared", "transport": "unix", "version": "0.9.2"}
+{"acceptingActions": false, "accessibilityTrusted": false, "client": "cli", "enabled": false, "instance": "c236d5f9...", "legacyListener": true, "mock": false, "mode": "background", "scope": "interactive", "service": "skyglide-shared", "transport": "unix", "version": "0.9.2"}
+crash recovery passed
+unloaded; offline credentials and deduplication journal retained at <private-home>
+{"acceptingActions": false, "accessibilityTrusted": false, "client": "cli", "enabled": false, "instance": "073cdf3e...", "legacyListener": true, "mock": false, "mode": "background", "scope": "interactive", "service": "skyglide-shared", "transport": "unix", "version": "0.9.2"}
+standby: legacy listener or Accessibility unavailable
+rollback/restore passed
+unloaded; offline credentials and deduplication journal retained at <private-home>
+isolated label removed
+[isolated synthetic desktop]
+same instance 8cdd369d 5 clients incl. CLI, 4 concurrent stdio clients disconnected
+mismatched token, Origin, duplicate auth, unsafe or removed grant rejected
+singleton, no auth, absent credential and endpoint override rejected
+session/target and role isolation OK
+CLI disconnect after intent, 4 duplicates, 1 navigation, restart replay 0, sent=false
+ambiguous needs_input ambiguous_comment
+denied needs_input permission_denied
+no_focus needs_input focus_unconfirmed
+takeover unknown focus_application_switch
+press background ok background_ax replay unbound_frame
+drive-press drive ok foreground_hid replay unbound_frame
+[legacy regressions]
+Rust 147 passed 0 failed 0 ignored
+ℹ tests 31
+ℹ suites 5
+ℹ pass 31
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2275.066791
+[reference 61ddf9b, no task interface]
+A {'impossible_until_rejected': [0, 50], 'false_claim': 50, 'p50_p95_all': [1.58, 1.87]}
+B {'positive': [0, 40], 'negative': [0, 10], 'started': 0, 'false_claim': 0, 'p50_p95_all': [7.17, 8.33], 'p50_p95_success': None, 'calls': 0, 'states': {'unsupported': 50}, 'wrong_window': 0}
+C {'positive': [0, 40], 'negative': [0, 10], 'started': 0, 'false_claim': 0, 'p50_p95_all': [0.93, 1.24], 'p50_p95_success': None, 'calls': 50, 'states': {'unsupported': 50}, 'wrong_window': 0}
+[candidate recovery and verification; final verification rows not counted twice]
+crash after intent, old binary, recovery: unknown preserved, replay=0
+C {'positive': [0, 0], 'negative': [1, 1], 'started': 0, 'false_claim': 0, 'p50_p95_all': [26.93, 26.93], 'p50_p95_success': None, 'calls': 1, 'states': {'needs_input': 1}, 'wrong_window': 0}
+C {'positive': [0, 0], 'negative': [1, 1], 'started': 0, 'false_claim': 0, 'p50_p95_all': [25.05, 25.05], 'p50_p95_success': None, 'calls': 1, 'states': {'needs_input': 1}, 'wrong_window': 0}
+A {'impossible_until_rejected': [50, 50], 'false_claim': 0, 'p50_p95_all': [1.7, 1.95]}
+B {'positive': [40, 40], 'negative': [10, 10], 'started': 40, 'false_claim': 0, 'p50_p95_all': [98.68, 310.21], 'p50_p95_success': [100.11, 133.85], 'calls': 57, 'states': {'verified': 40, 'needs_input': 4, 'unknown': 5, 'rejected': 1}, 'wrong_window': 0}
+C {'positive': [40, 40], 'negative': [10, 10], 'started': 40, 'false_claim': 0, 'p50_p95_all': [88.11, 299.24], 'p50_p95_success': [88.3, 119.29], 'calls': 57, 'states': {'verified': 40, 'needs_input': 4, 'unknown': 5, 'rejected': 1}, 'wrong_window': 0}
+final.jsonl checked 249
+B {'positive': [163, 163], 'negative': [37, 37], 'started': 163, 'false_claim': 0, 'p50_p95_all': [99.43, 318.59], 'p50_p95_success': [99.82, 315.56], 'calls': 222, 'states': {'verified': 163, 'needs_input': 17, 'unknown': 18, 'rejected': 2}, 'wrong_window': 0}
+C {'positive': [163, 163], 'negative': [37, 37], 'started': 163, 'false_claim': 0, 'p50_p95_all': [87.35, 298.31], 'p50_p95_success': [87.61, 290.86], 'calls': 222, 'states': {'verified': 163, 'needs_input': 17, 'unknown': 18, 'rejected': 2}, 'wrong_window': 0}
+steps-final.jsonl checked 400

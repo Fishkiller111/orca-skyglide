@@ -95,5 +95,52 @@ def serve(seconds=570):
     print("CLOSED exit=0 port_closed=true temporary_home_removed=true", flush=True)
 
 
+def once(goal, evidence):
+    """One exact synthetic CLI request. No listener, URLs or active desktop."""
+    if not __debug__:
+        raise SystemExit("run without -O")
+    page, _, _ = corpus()
+    matches = [r for r in page["allowed"] if r["goal"] == goal]
+    if len(matches) != 1:
+        raise SystemExit("unsupported synthetic goal")
+    req = matches[0]
+    req["mode"] = "background"
+    page["allowed"] = [req]
+    with tempfile.TemporaryDirectory(prefix="m4-once-") as home:
+        env = dict(HOME=home, TMPDIR=home, SKYGLIDE_TASK_DIR=home + "/journal", SKYGLIDE_TASKS="1")
+        run = subprocess.run([BIN, "draft", goal, "--window-id", str(req["windowId"]),
+                              "--request-id", req["request_id"], "--mode", "background"],
+                             cwd=home, env=env, input=json.dumps(page) + "\n", text=True,
+                             capture_output=True, timeout=8)
+        if run.returncode:
+            raise SystemExit("synthetic dispatch failed; stop without retry")
+        init, trace, result = map(json.loads, run.stdout.splitlines())
+        assert init["case"] == "initialize" and init["http"] == trace["http"] == 200
+        assert trace["case"] == req["request_id"] and trace["unchanged"]
+        assert trace["windows"] in ([], [5002]) and len(trace["actions"]) <= 1
+        assert result["mode"] == "background" and result["sent"] is False
+        assert result["windowId"] == req["windowId"]
+        files = list(Path(home, "journal").glob("*/*.json"))
+        assert len(files) == 1
+        record = json.loads(files[0].read_text())
+        for key in ("task_id", "version", "status", "work_ref", "comment_ref", "draft", "sent"):
+            assert result.get(key) == record.get(key)
+    marker = hashlib.sha256(req["request_id"].encode()).hexdigest()[:10]
+    audit = dict(synthetic=True, request=marker, mode=result["mode"],
+                 status=result["status"], reason=result.get("reason"), sent=result["sent"],
+                 actions=trace["actions"], windows=trace["windows"], unchanged=trace["unchanged"],
+                 work=result.get("work_ref"), comment=result.get("comment_ref"), journal_match=True)
+    with tempfile.NamedTemporaryFile("w", dir=evidence, prefix="once-", suffix=".json",
+                                     delete=False) as log:
+        json.dump(audit, log, ensure_ascii=False)
+    print(json.dumps(dict(synthetic=True, receipt=Path(log.name).stem,
+                          result=result), ensure_ascii=False))
+
+
 if __name__ == "__main__":
-    serve()
+    if len(sys.argv) == 1:
+        serve()
+    elif len(sys.argv) == 3 and sys.argv[1] == "--once":
+        once(sys.argv[2], Path(__file__).resolve().parent / "results")
+    else:
+        raise SystemExit("expected --once and a single synthetic goal")

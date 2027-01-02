@@ -22,6 +22,8 @@ pub mod planner;
 pub mod realtime;
 pub mod safety;
 pub mod session;
+#[cfg(unix)]
+pub mod shared;
 pub mod snapshot;
 pub mod som;
 pub mod voice_bridge;

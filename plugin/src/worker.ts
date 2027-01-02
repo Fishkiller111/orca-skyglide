@@ -2384,6 +2384,14 @@ class WorkerRuntime {
 
     await this.stopChildProcess()
 
+    // A managed installation owns the engine. Never reclaim its process or
+    // start a second engine from a legacy URL-based plugin.
+    if (existsSync(join(homedir(), '.skyglide-service', 'active'))) {
+      this.state.daemonState = 'stopped'
+      this.state.lastError = 'Shared service active. Use the SkyGlide shared MCP plugin.'
+      await this.updateStatusBar()
+      return this.cloneState()
+    }
     const reclaim = await reclaimStaleDaemon(cfg.port, {
       ownPid: this.child?.pid ?? null,
       log: (msg) => this.orca.log(msg)

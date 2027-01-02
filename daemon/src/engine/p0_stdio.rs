@@ -88,32 +88,58 @@ pub(crate) struct Scope {
     window: u32,
     session: String,
     foreground: OnceLock<(i32, u32)>,
+    panel: Option<Panel>,
+}
+
+// Test fixture only. Same MCP transport, no HTTP or bootstrap. The executable
+// and the only permitted control are fixed, not chosen by a tool argument.
+const PANEL: &str = "SGM4Proof";
+#[derive(Default)]
+struct Panel {
+    ready: OnceLock<bool>,
+    launched: OnceLock<()>,
+    bound: OnceLock<(i32, u32)>,
+    pressed: OnceLock<()>,
+    cursor: OnceLock<((f64, f64), std::time::Instant)>,
+}
+fn panel_path() -> Option<std::path::PathBuf> {
+    Some(
+        std::env::current_exe()
+            .ok()?
+            .parent()?
+            .join("SGM4Proof.app"),
+    )
 }
 
 pub async fn start(args: &[String]) -> anyhow::Result<()> {
-    let [_, flag, pid, window, session] = args else {
-        anyhow::bail!("expected PID, window and session")
+    let (pid, window, session, panel) = match args {
+        [_, flag, pid, window, session]
+            if flag == "--p0-doubao-stdio" && session.starts_with("m4-db-") =>
+        {
+            (pid.parse()?, window.parse()?, session, None)
+        }
+        [_, flag, session] if flag == "--p0-panel-stdio" && session.starts_with("m4-panel-") => {
+            (0, 0, session, Some(Panel::default()))
+        }
+        _ => anyhow::bail!("invalid P0 stdio scope"),
     };
-    anyhow::ensure!(
-        flag == "--p0-doubao-stdio" && !crate::mcp::tasks::enabled(),
-        "invalid stdio mode"
-    );
+    anyhow::ensure!(!crate::mcp::tasks::enabled(), "invalid stdio mode");
     let scope = Scope {
         foreground: OnceLock::new(),
-        pid: pid.parse()?,
-        window: window.parse()?,
+        pid,
+        window,
+        panel,
         session: session.clone(),
     };
     anyhow::ensure!(
-        scope.pid > 0
-            && scope.window > 0
-            && session.starts_with("m4-db-")
+        (scope.panel.is_some() || (scope.pid > 0 && scope.window > 0))
             && session.len() > 10
             && session.trim() == session,
         "missing binding"
     );
     anyhow::ensure!(
-        MacOsPlatformDriver::accessibility_trusted() && scope.process_matches(),
+        MacOsPlatformDriver::accessibility_trusted()
+            && (scope.panel.is_some() || scope.process_matches()),
         "AX or target unavailable"
     );
     LOCK.set(scope)
@@ -126,6 +152,19 @@ pub async fn start(args: &[String]) -> anyhow::Result<()> {
         Arc::new(RwLock::new(cfg)),
     );
     run_stdio_server(Arc::new(engine)).await
+}
+
+// Read-only diagnostic on the shared service. No global scope registration,
+// binding, launch, or action. A failure never triggers a second AX attempt.
+pub(super) async fn panel_focus_only(engine: &SkyGlideEngine, session: &str) -> Result<(), String> {
+    let scope = Scope {
+        pid: 0,
+        window: 0,
+        session: session.into(),
+        foreground: OnceLock::new(),
+        panel: Some(Panel::default()),
+    };
+    scope.verify_focus(engine).await
 }
 
 impl Scope {
@@ -157,6 +196,26 @@ impl Scope {
     }
 
     pub(crate) fn matches(&self, w: &WindowInfo) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Some(panel) = &self.panel {
+            if panel.launched.get().is_none()
+                || w.pid <= 0
+                || w.window_id == 0
+                || w.app_name != PANEL
+                || w.is_focused
+                || !w.is_on_screen
+                || w.is_popup
+                || Self::process_is(w.pid, |path| {
+                    use std::os::unix::ffi::OsStrExt;
+                    panel_path().is_some_and(|p| {
+                        p.join("Contents/MacOS/SGM4Proof").as_os_str().as_bytes() == path
+                    })
+                }) != Some(true)
+            {
+                return false;
+            }
+            return *panel.bound.get_or_init(|| (w.pid, w.window_id)) == (w.pid, w.window_id);
+        }
         self.process_matches()
             && w.pid == self.pid
             && w.window_id == self.window
@@ -187,6 +246,22 @@ impl Scope {
         if *self.foreground.get_or_init(|| current) != current {
             return Err("P0 focus=takeover".into());
         }
+        if let Some(panel) = &self.panel {
+            let pt = engine
+                .driver
+                .cursor_position()
+                .await
+                .ok_or("P0 cursor=unknown")?;
+            let (origin, start) = panel.cursor.get_or_init(|| (pt, std::time::Instant::now()));
+            let idle = engine
+                .driver
+                .seconds_since_last_user_mouse_move()
+                .await
+                .ok_or("P0 cursor=unknown")?;
+            if *origin != pt || !idle.is_finite() || idle < start.elapsed().as_secs_f64() {
+                return Err("P0 cursor=changed".into());
+            }
+        }
         Ok(())
     }
     #[cfg(not(target_os = "macos"))]
@@ -199,6 +274,46 @@ impl Scope {
         engine: &SkyGlideEngine,
         args: &Value,
     ) -> Result<Option<Value>, String> {
+        if let Some(panel) = &self.panel {
+            if !MacOsPlatformDriver::accessibility_trusted() {
+                return Err("P0 scope=ax_denied".into());
+            }
+            // The existing status operation may check admission once, before
+            // any launch. It returns no foreground identity or UI content.
+            if args == &json!({"op":"status","mode":"background","session":self.session}) {
+                if panel.ready.get().is_some() {
+                    return Err("P0 panel=already_checked".into());
+                }
+                let proof = self.verify_focus(engine).await;
+                panel
+                    .ready
+                    .set(proof.is_ok())
+                    .map_err(|_| "P0 panel=already_checked")?;
+                proof?;
+                return Ok(Some(json!({"version":env!("CARGO_PKG_VERSION"),
+                    "permissions":{"accessibilityTrusted":true},"focusConfirmed":true})));
+            }
+            if panel.ready.get() != Some(&true) {
+                return Err("P0 panel=not_ready".into());
+            }
+            if args["op"] == "launch" {
+                let path = panel_path().ok_or("P0 panel=path")?;
+                if args
+                    != &json!({"op":"launch","mode":"background","session":self.session,
+                    "app":path,"newWindow":true,"viaDock":false,"observeAfter":true,
+                    "observeDiff":false,"observeQuery":"M4Synthetic42|M4Check42","observeMaxNodes":32})
+                    || !path.is_dir()
+                    || path.is_symlink()
+                    || panel.launched.set(()).is_err()
+                {
+                    return Err("P0 panel=launch_denied".into());
+                }
+            } else if !self.allows(engine, args).await || panel.pressed.set(()).is_err() {
+                return Err("P0 panel=act_denied".into());
+            }
+            self.verify_focus(engine).await?;
+            return Ok(None);
+        }
         if args["pid"] != self.pid {
             return Err("P0 scope=target_pid_mismatch".into());
         }
@@ -223,11 +338,22 @@ impl Scope {
         Ok(None)
     }
     async fn allows(&self, engine: &SkyGlideEngine, a: &Value) -> bool {
+        let (app, pid, window) = if let Some(panel) = &self.panel {
+            let Some(&(pid, window)) = panel.bound.get() else {
+                return false;
+            };
+            if a["op"] != "act" || a["observeQuery"] != "M4Synthetic42|M4Tapped42" {
+                return false;
+            }
+            (PANEL, pid, window)
+        } else {
+            (APP, self.pid, self.window)
+        };
         if a["mode"] != "background"
             || a["session"] != self.session
-            || a["app"] != APP
-            || a["pid"] != self.pid
-            || a["windowId"] != self.window
+            || a["app"] != app
+            || a["pid"] != pid
+            || a["windowId"] != window
         {
             return false;
         }
@@ -273,7 +399,7 @@ impl Scope {
             return false;
         };
         let (fid, id, fill) = match parse_dsl_line(line) {
-            Ok(DslCommand::Find { query }) => return query == "管理",
+            Ok(DslCommand::Find { query }) => return self.panel.is_none() && query == "管理",
             Ok(DslCommand::ClickFrameNode {
                 frame_id,
                 node_id,
@@ -288,7 +414,7 @@ impl Scope {
             _ => return false,
         };
         let cache = engine.frame_cache.read().await;
-        let Some((f, _)) = cache.latest_filtered(&self.session, self.pid, self.window) else {
+        let Some((f, _)) = cache.latest_filtered(&self.session, pid, window) else {
             return false;
         };
         let Some(n) = f.find_node(id) else {
@@ -309,6 +435,13 @@ impl Scope {
                 != 1
         {
             return false;
+        }
+        if self.panel.is_some() {
+            return fill.is_none()
+                && f.app_name == PANEL
+                && n.role == "AXButton"
+                && n.label == "M4Check42"
+                && n.actions.iter().any(|a| a == "AXPress");
         }
         if let Some(text) = fill {
             if !matches!(n.role.as_str(), "AXTextField" | "AXTextArea")
@@ -360,6 +493,105 @@ mod tests {
         platform::{AxNode, Rect, mock::MockPlatformDriver},
     };
     #[tokio::test]
+    async fn focus_join_worker_can_finish_but_caller_must_yield_to_collect_it() {
+        // Deliberately hold the synchronous branch while a synthetic worker
+        // returns. No AppKit calls, GUI state or dependency on real AX timing.
+        use std::{sync::mpsc, thread, time::Duration};
+        let (done, worker_event) = mpsc::channel();
+        let (resume, caller_event) = mpsc::channel();
+        let caller = thread::current().id();
+        let (_, worker) = tokio::join!(
+            async {
+                tokio::task::spawn_blocking(move || done.send(thread::current().id()).unwrap())
+                    .await
+                    .unwrap();
+                resume.send(()).unwrap();
+            },
+            async {
+                let id = worker_event.recv_timeout(Duration::from_secs(2)).unwrap();
+                assert_eq!(caller_event.try_recv(), Err(mpsc::TryRecvError::Empty));
+                id
+            }
+        );
+        assert_ne!(worker, caller);
+        assert_eq!(caller_event.try_recv(), Ok(()));
+    }
+    #[tokio::test]
+    async fn panel_needs_bound_unique_latest_background_button() {
+        let driver = Arc::new(MockPlatformDriver::with_demo_desktop());
+        let engine = SkyGlideEngine::new(
+            driver.clone(),
+            Arc::new(RwLock::new(RuntimeConfig::default())),
+        );
+        let scope = Scope {
+            pid: 0,
+            window: 0,
+            session: "m4-panel-test".into(),
+            foreground: OnceLock::new(),
+            panel: Some(Panel::default()),
+        };
+        let ob = json!({"op":"observe","session":scope.session,"app":PANEL,"pid":1001,"windowId":5001,"query":"M4Check42","maxNodes":32});
+        let mut act = json!({"op":"act","app":PANEL,"session":scope.session,"mode":"background","pid":1001,"windowId":5001,"observeAfter":true,"observeDiff":false,"observeQuery":"M4Synthetic42|M4Tapped42","observeMaxNodes":32});
+        let button = AxNode {
+            role: "AXButton".into(),
+            label: Some("M4Check42".into()),
+            path: "0.0".into(),
+            actions: vec!["AXPress".into()],
+            enabled: true,
+            bounds: Some(Rect {
+                x: 150.,
+                y: 160.,
+                width: 50.,
+                height: 28.,
+            }),
+            ..Default::default()
+        };
+        for duplicate in [false, true] {
+            {
+                let mut s = driver.state.write().await;
+                let w = &mut s.windows[0];
+                w.app.name = PANEL.into();
+                w.window.app_name = PANEL.into();
+                w.root.children = vec![button.clone()];
+                if duplicate {
+                    w.root.children.push(AxNode {
+                        path: "0.1".into(),
+                        ..button.clone()
+                    });
+                }
+            }
+            let r = dispatch_tool_call(&engine, ob.clone()).await.unwrap();
+            act["plan"] = json!(format!("click frame:{}:#1", r["frame"].as_str().unwrap()));
+            if !duplicate {
+                assert!(!scope.allows(&engine, &act).await);
+                scope
+                    .panel
+                    .as_ref()
+                    .unwrap()
+                    .bound
+                    .set((1001, 5001))
+                    .unwrap();
+            }
+            assert_eq!(scope.allows(&engine, &act).await, !duplicate);
+            for (key, bad) in [
+                ("mode", json!("drive")),
+                ("app", json!(APP)),
+                ("session", json!("other")),
+                ("pid", json!(2001)),
+                ("windowId", json!(0)),
+                ("plan", json!("click #1")),
+                ("plan", json!("click frame:old:#1")),
+                ("plan", json!("find 管理")),
+                ("allowRisky", json!(true)),
+            ] {
+                let mut changed = act.clone();
+                changed[key] = bad;
+                assert!(!scope.allows(&engine, &changed).await, "{key}");
+            }
+        }
+        assert!(driver.recorded_actions().await.is_empty());
+    }
+    #[tokio::test]
     async fn only_bound_background_observe_find_and_latest_button() {
         let d = Arc::new(MockPlatformDriver::with_demo_desktop());
         {
@@ -384,6 +616,7 @@ mod tests {
         }
         let e = SkyGlideEngine::new(d.clone(), Arc::new(RwLock::new(RuntimeConfig::default())));
         let scope = Scope {
+            panel: None,
             foreground: OnceLock::new(),
             pid: 1001,
             window: 5001,
@@ -453,6 +686,22 @@ mod tests {
             b"/Applications/Orca.app/Contents/MacOS/Orca Helper"
         ));
         for (sample, code) in [
+            (
+                FocusProof {
+                    ax: Err("ax_app_cannot_complete"),
+                    worker: None,
+                    ..ok
+                },
+                "ax_app_cannot_complete",
+            ),
+            (
+                FocusProof {
+                    ax: Err("ax_window_cannot_complete"),
+                    worker: Some((22, None)),
+                    ..ok
+                },
+                "ax_window_cannot_complete",
+            ),
             (
                 FocusProof {
                     workspace: None,

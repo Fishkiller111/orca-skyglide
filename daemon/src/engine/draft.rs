@@ -120,6 +120,7 @@ impl Request {
     }
 }
 fn view(mut r: Value) -> Value {
+    r["mode"] = json!("background");
     for k in ["request_hash", "owner_hash", "title_hash", "filter_hash"] {
         r.as_object_mut().unwrap().remove(k);
     }
@@ -132,6 +133,9 @@ fn view(mut r: Value) -> Value {
         });
     }
     r
+}
+pub(crate) fn request_key(owner: &str, request_id: &str) -> String {
+    digest(&format!("{owner}\0{request_id}"))
 }
 fn task_id(args: &Value) -> Result<&str, String> {
     args["task_id"]
@@ -146,6 +150,23 @@ pub(crate) async fn dispatch(
     args: Value,
 ) -> Result<Value, String> {
     let j = Journal::authorize(owner).map_err(ioerr)?;
+    // JSON Schema is advisory for Shell callers. Enforce it before any reads,
+    // cancellation or continuation, including the outer continuation envelope.
+    let keys: &[&str] = match name {
+        "skyglide_task" => &[],
+        "skyglide_status" => &["task_id"],
+        "skyglide_observe" => &["windowId"],
+        "skyglide_cancel" => &["task_id", "version"],
+        "skyglide_continue" => &["task_id", "version", "request", "comment_ref"],
+        _ => return Err("unsupported_tool".into()),
+    };
+    if !keys.is_empty()
+        && !args
+            .as_object()
+            .is_some_and(|obj| obj.keys().all(|k| keys.contains(&k.as_str())))
+    {
+        return Err("unsupported_scope".into());
+    }
     if name == "skyglide_status" {
         return j.read(task_id(&args)?).map(view);
     }
@@ -176,7 +197,7 @@ pub(crate) async fn dispatch(
         let raw = read(&engine, &sel).await?;
         let grid = page::grid(&raw, &[])?;
         return Ok(
-            json!({"windowId":window,"frame":grid.frame,"ttl_ms":grid.ttl_ms,"candidates":grid.candidates.iter().take(12).collect::<Vec<_>>(),"more":grid.candidates.len()>12}),
+            json!({"mode":"background","windowId":window,"frame":grid.frame,"ttl_ms":grid.ttl_ms,"candidates":grid.candidates.iter().take(12).collect::<Vec<_>>(),"more":grid.candidates.len()>12}),
         );
     }
     let continuing = name == "skyglide_continue";
@@ -190,7 +211,7 @@ pub(crate) async fn dispatch(
     if req.request_id.trim().is_empty() || req.request_id.len() > 128 {
         return Err("invalid_request_id".into());
     }
-    let id = digest(&format!("{owner}\0{}", req.request_id));
+    let id = request_key(owner, &req.request_id);
     let selected = if continuing {
         if task_id(&args)? != id {
             return Err("wrong_owner".into());
@@ -248,7 +269,11 @@ pub(crate) async fn dispatch(
         state: r,
         cancel: CancellationToken::new(),
     };
+    #[cfg(unix)]
+    let activity = super::shared::Activity::begin();
     let mut worker = tokio::spawn(async move {
+        #[cfg(unix)]
+        let _activity = activity;
         let _lease = lease;
         job.run(req, selected).await
     });
@@ -265,6 +290,7 @@ async fn bind(engine: &SkyGlideEngine, window: u32) -> Check<TargetSelector> {
     }
     let mut sel = TargetSelector {
         app: Some(APP.into()),
+        bundle_id: Some("com.google.Chrome".into()),
         window_id: Some(window),
         ..Default::default()
     };
@@ -274,10 +300,17 @@ async fn bind(engine: &SkyGlideEngine, window: u32) -> Check<TargetSelector> {
         .await
         .map_err(|_| "window_missing")?;
     let [w] = wins.as_slice() else {
-        return Err("window_ambiguous");
+        return Err(if wins.is_empty() {
+            "window_identity_unavailable"
+        } else {
+            "window_ambiguous"
+        });
     };
     if w.app_name != APP || !w.is_on_screen || w.is_popup || w.window_id != window || w.pid <= 0 {
         return Err("wrong_window");
+    }
+    if w.is_focused {
+        return Err("background_unavailable");
     }
     sel.pid = Some(w.pid);
     Ok(sel)
@@ -305,6 +338,9 @@ async fn read(engine: &SkyGlideEngine, sel: &TargetSelector) -> Check<RawAxTree>
         || !raw.window.is_on_screen
     {
         return Err("wrong_window");
+    }
+    if raw.window.is_focused {
+        return Err("background_unavailable");
     }
     if raw.window.url.is_none() {
         return Err("url_missing");
@@ -382,7 +418,7 @@ impl Job {
                 "cancelled"
             } else if self.state["status"] == "verifying" {
                 "unknown"
-            } else if reason == "unsupported_scope" {
+            } else if matches!(reason, "unsupported_scope" | "background_unavailable") {
                 "rejected"
             } else {
                 "needs_input"
@@ -391,6 +427,9 @@ impl Job {
             if let Err(e) = self.j.update(&self.id, v, |r| {
                 r["status"] = json!(status);
                 r["reason"] = json!(reason);
+                if reason == "background_unavailable" || reason == "focus_unconfirmed" {
+                    r["backgroundUnavailable"] = json!(true);
+                }
                 if reason.starts_with("focus_") {
                     r["focusPreserved"] = json!(false)
                 }
@@ -475,6 +514,9 @@ impl Job {
             return Err("process_changed");
         }
         let watch = FocusWatch::start(&engine.driver, Background).await;
+        if watch.owns_target(sel.pid.unwrap(), i.window) {
+            return Err("background_unavailable");
+        }
         let _window = engine
             .lanes
             .acquire_window_lock(sel.pid.unwrap(), i.window)

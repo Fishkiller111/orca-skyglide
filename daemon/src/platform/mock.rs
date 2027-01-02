@@ -34,6 +34,8 @@ pub struct MockDesktopState {
     pub windows: Vec<MockWindowState>,
     pub deny_accessibility: bool,
     pub fail_reads_after_action: bool,
+    /// A previous layout for exactly one observation. Actions see the current tree.
+    pub first_layout: Option<(u32, AxNode)>,
     pub simulated_memory_pressure: bool,
     pub navigation_windows: Vec<u32>,
     pub cursor: (f64, f64),
@@ -1565,7 +1567,7 @@ impl PlatformDriver for MockPlatformDriver {
         }
 
         let windows = self.list_windows(selector).await?;
-        let st = self.state.read().await;
+        let mut st = self.state.write().await;
         let all_regular_windows: Vec<WindowInfo> = st
             .windows
             .iter()
@@ -1589,6 +1591,15 @@ impl PlatformDriver for MockPlatformDriver {
                 .ok_or_else(|| PlatformError::WindowNotFound("mock window not found".to_string()))?
         };
         let target_wid = chosen.window_id;
+        let first = if st
+            .first_layout
+            .as_ref()
+            .is_some_and(|(id, _)| *id == target_wid)
+        {
+            st.first_layout.take().map(|(_, root)| root)
+        } else {
+            None
+        };
 
         let mw = st
             .windows
@@ -1596,7 +1607,7 @@ impl PlatformDriver for MockPlatformDriver {
             .find(|w| w.window.window_id == target_wid)
             .ok_or_else(|| PlatformError::WindowNotFound("mock window missing".to_string()))?;
 
-        let mut full_root = mw.root.clone();
+        let mut full_root = first.unwrap_or_else(|| mw.root.clone());
         let mut menus = Vec::new();
         if options.include_menus
             && let Some(mb) = &mw.menu_bar

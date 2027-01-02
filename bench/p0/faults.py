@@ -5,6 +5,14 @@ from cases import make
 class Desktop:
     def __init__(self, root, kind, exe, session=None, enabled=True):
         self.req, fixture, self.work, self.comment=make("fault-"+kind,kind)
+        if kind=="reorder":
+            fixture["first"]=json.loads(json.dumps(fixture["home"]))
+            cards=fixture["home"]["children"][0]["children"][-1]["children"]
+            current=next(i for i,c in enumerate(cards) if c["label"]=="作品"+self.work)
+            other=(current+1)%len(cards)
+            for field in ("bounds","path"):
+                cards[current][field],cards[other][field]=cards[other][field],cards[current][field]
+            cards[current],cards[other]=cards[other],cards[current]
         if kind in ("restore_top","missing_top"):
             web=fixture["home"]["children"][0]
             web["bounds"].update(y=-200,height=1400)

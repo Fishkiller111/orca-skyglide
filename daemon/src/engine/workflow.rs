@@ -501,6 +501,7 @@ pub async fn execute_workflow(
         .mode
         .or(params.workflow.mode)
         .unwrap_or(cfg_snapshot.safety.default_mode);
+    let focus = super::focus::FocusWatch::for_input(&engine.driver, default_mode).await?;
     let norm_session = normalize_session_id(params.session.as_deref());
     let default_allow_risky = params
         .allow_risky
@@ -527,8 +528,6 @@ pub async fn execute_workflow(
             None,
         )
         .await;
-
-    let focus = super::focus::FocusWatch::start(&engine.driver, default_mode).await;
 
     let _ = engine.events_tx.send(EngineEvent::RunStarted {
         run_id: run_id.clone(),
@@ -592,6 +591,15 @@ pub async fn execute_workflow(
             break;
         }
         let step_allow_risky = step.allow_risky.unwrap_or(default_allow_risky);
+        // A background child of a drive workflow executes its plan inline.
+        // It needs its own foreground identity rather than the drive watch.
+        let child_focus;
+        let focus = if step_mode == ExecutionMode::Background && default_mode != step_mode {
+            child_focus = super::focus::FocusWatch::for_input(&engine.driver, step_mode).await?;
+            &child_focus
+        } else {
+            &focus
+        };
         if focus.preserved(&*engine.driver).await == Some(false) {
             final_status = "yielded_to_human".into();
             final_reason = Some(focus.reason().into());

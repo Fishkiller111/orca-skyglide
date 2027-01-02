@@ -166,13 +166,21 @@ pub struct AgentReadQuery {
 }
 
 pub fn build_router(engine: Arc<SkyGlideEngine>) -> Router {
+    Router::new()
+        .route("/mcp", post(handle_mcp_http))
+        .route("/mcp/tasks", post(crate::mcp::tasks::http))
+        .with_state(engine.clone())
+        .merge(console_routes(engine))
+}
+
+// This router is mounted only behind a separate local console capability in
+// managed mode. Never give the overlay an unrestricted MCP endpoint.
+pub(crate) fn console_routes(engine: Arc<SkyGlideEngine>) -> Router {
     let transcribe_route = Router::new()
         .route("/voice/transcribe", post(voice_transcribe_handler))
         .layer(DefaultBodyLimit::max(MAX_AUDIO_UPLOAD_BYTES + 1024));
 
     Router::new()
-        .route("/mcp", post(handle_mcp_http))
-        .route("/mcp/tasks", post(crate::mcp::tasks::http))
         .route("/health", get(health_handler))
         .route("/status", get(status_handler))
         .route("/lanes", get(lanes_handler))
@@ -291,7 +299,13 @@ async fn voice_realtime_ws_handler(
         return Err(StatusCode::FORBIDDEN);
     }
     check_control_auth_with_query(&engine, &headers, query.token.as_deref()).await?;
-    Ok(ws.on_upgrade(move |socket| handle_realtime_websocket(engine, socket)))
+    #[cfg(unix)]
+    let activity = crate::engine::shared::Activity::begin();
+    Ok(ws.on_upgrade(move |socket| async move {
+        #[cfg(unix)]
+        let _activity = activity;
+        handle_realtime_websocket(engine, socket).await
+    }))
 }
 
 async fn health_handler(State(engine): State<Arc<SkyGlideEngine>>) -> impl IntoResponse {
@@ -349,6 +363,16 @@ async fn post_config_handler(
     Json(patch): Json<ConfigUpdatePatch>,
 ) -> Result<impl IntoResponse, StatusCode> {
     check_control_auth(&engine, &headers).await?;
+    if crate::engine::journal::managed()
+        && (patch
+            .agent_default_mode
+            .is_some_and(|m| m != ExecutionMode::Background)
+            || patch.block_sensitive_actions == Some(false)
+            || patch.interactive_approval == Some(false)
+            || patch.yield_on_mouse_move == Some(false))
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
     let _ = apply_config_patch_raw(&engine.config, patch).await;
     let updated = engine.on_config_changed().await;
     Ok(Json(updated))
@@ -571,6 +595,15 @@ async fn voice_dispatch_handler(
     Json(req): Json<VoiceDispatchRequest>,
 ) -> Result<impl IntoResponse, StatusCode> {
     check_control_auth(&engine, &headers).await?;
+    let mode = if crate::engine::journal::managed() {
+        let selected = engine.config.read().await.safety.default_mode;
+        if req.mode == Some(ExecutionMode::Drive) && selected != ExecutionMode::Drive {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        Some(req.mode.unwrap_or(ExecutionMode::Background))
+    } else {
+        req.mode
+    };
     let trimmed = req.text.trim();
     if trimmed.is_empty() {
         return Ok((
@@ -607,7 +640,7 @@ async fn voice_dispatch_handler(
             goal: trimmed.to_string(),
             session: Some("voice-local".into()),
             until: req.until,
-            mode: req.mode,
+            mode,
             ..TaskParams::default()
         })
         .await

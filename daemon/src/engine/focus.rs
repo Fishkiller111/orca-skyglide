@@ -1,6 +1,9 @@
 //! Observe foreground ownership without ever activating the previous app. A return
 //! to the original window cannot erase a transition observed during dispatch.
-use super::super::{config::ExecutionMode, platform::PlatformDriver};
+use super::super::{
+    config::ExecutionMode,
+    platform::{PlatformDriver, PlatformError},
+};
 use std::sync::{
     Arc,
     atomic::{AtomicU8, Ordering},
@@ -17,6 +20,21 @@ pub(super) struct FocusWatch {
     mode: ExecutionMode,
 }
 impl FocusWatch {
+    // No foreground is expected for preview or drive. For background input,
+    // neither an absent identity nor a stable PID alone proves preservation.
+    pub async fn for_input(
+        driver: &Arc<dyn PlatformDriver>,
+        mode: ExecutionMode,
+    ) -> Result<Self, PlatformError> {
+        let watch = Self::start(driver, mode).await;
+        if mode == ExecutionMode::Background && !watch.bounded() {
+            return Err(PlatformError::ActionFailed(
+                "background_unavailable: focus_unconfirmed".into(),
+            ));
+        }
+        Ok(watch)
+    }
+
     pub async fn start(driver: &Arc<dyn PlatformDriver>, mode: ExecutionMode) -> Self {
         let initial = if mode == ExecutionMode::Background {
             driver.focus_identity().await
@@ -57,11 +75,17 @@ impl FocusWatch {
         }
     }
     pub fn bounded(&self) -> bool {
-        matches!(self.initial, Some((_, Some(_))))
+        matches!(self.initial, Some((pid, Some(id))) if pid > 0 && id != 0)
+    }
+    pub fn owns_target(&self, pid: i32, window: u32) -> bool {
+        self.initial == Some((pid, Some(window)))
     }
     pub async fn preserved(&self, d: &dyn PlatformDriver) -> Option<bool> {
         if self.mode == ExecutionMode::Preview {
             return Some(true);
+        }
+        if self.mode == ExecutionMode::Background && !self.bounded() {
+            return Some(false);
         }
         let initial = self.initial?;
         let sample = d.focus_identity().await;

@@ -1,0 +1,107 @@
+[single live read-only status, local time UTC+8]
+time 2027-01-02T17:28:31 candidate_sha256 0ab0c92112cdeb9b761365185bffa9ea378ff8dd51ea1eea0cd7c3710194c608
+no-prompt AX check true
+private MCP stdio, only skyglide, no sockets
+request status ms 1.4 error True
+refusal P0 focus=unrelated_foreground main=true cf_mode=false ax=ax_app_cannot_complete worker=unavailable identity=other
+stdio_exit 0 panel_bundle_activated_for_test False stage_receipt_exists False
+[offline red - two workflow entries per condition: drive parent, then background parent]
+(op,pid known,status,actions,new window,claimed preservation) [(String("act"), false, "ok", 1, false, false), (String("launch"), false, "ok", 1, true, true), (String("apply"), false, "ok", 1, false, false), (String("task"), false, "ok", 1, false, false), (String("workflow"), false, "ok", 1, false, false), (String("workflow"), false, "ok", 1, false, false), (String("act"), true, "ok", 1, false, true), (String("launch"), true, "ok", 1, true, true), (String("apply"), true, "ok", 1, false, true), (String("task"), true, "ok", 1, false, false), (String("workflow"), true, "ok", 1, false, false), (String("workflow"), true, "ok", 1, false, true)]
+[offline green]
+test engine::p0_stdio::tests::foreground_requires_matching_live_orca_window ... ok
+test platform::macos_ax::sys::incomplete_focus_queries_retain_the_failed_stage ... ok
+test engine::p0_stdio::tests::focus_join_worker_can_finish_but_caller_must_yield_to_collect_it ... ok
+test engine::p0_stdio::tests::panel_needs_bound_unique_latest_background_button ... ok
+test engine::p0_stdio::tests::only_bound_background_observe_find_and_latest_button ... ok
+test drive_mode_and_global_shortcuts_route_via_hid_not_pid ... ok
+test human_takeover_guard_ignores_llm_wait_and_background_but_yields_during_drive_loop ... ok
+test nested_step_cannot_grant_drive_or_risk ... ok
+test missing_focus_must_not_authorize_background_input ... ok
+test transient_same_pid_switch_is_not_hidden_by_restoration ... ok
+cargo pass 147 fail 0 ignored 0
+[ci-check-plugin] Manifest v0.9.2 & assets OK
+[ci-check-plugin] 5-language i18n parity OK (393 keys × 5 locales)
+[ci-check-plugin] Bootstrap download/SHA-256/extract verification OK
+ℹ tests 31
+ℹ suites 5
+ℹ pass 31
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2375.576125
+[offline shell mock]
+dropped CLI response: recovered by key, one navigation, zero resubmissions
+cli grid background verified None ['press']
+mcp grid background verified None ['press']
+cli reorder background verified None ['press']
+mcp reorder background verified None ['press']
+cli panel background verified None ['press', 'press']
+mcp panel background verified None ['press', 'press']
+cli ambiguous background needs_input ambiguous_comment ['press']
+mcp ambiguous background needs_input ambiguous_comment ['press']
+cli denied background needs_input permission_denied []
+mcp denied background needs_input permission_denied []
+cli invalid - denied None []
+mcp invalid - denied None []
+cli foreground background rejected background_unavailable []
+mcp foreground background rejected background_unavailable []
+cli no_focus background needs_input focus_unconfirmed []
+mcp no_focus background needs_input focus_unconfirmed []
+cli takeover background unknown focus_application_switch ['press']
+mcp takeover background unknown focus_application_switch ['press']
+cli read_failure background unknown read_failed ['press']
+mcp read_failure background unknown read_failed ['press']
+cli default background ok None []
+mcp default background ok None []
+cli explicit drive ok None ['focus', 'click_single']
+mcp explicit drive ok None ['focus', 'click_single']
+cli wrong_bundle background needs_input window_identity_unavailable []
+mcp wrong_bundle background needs_input window_identity_unavailable []
+cli missing_bundle background needs_input window_identity_unavailable []
+mcp missing_bundle background needs_input window_identity_unavailable []
+cli drive_default background verified None ['press']
+mcp drive_default background verified None ['press']
+PASS 30 mock transport cases, no once execution
+[offline frozen set, faults and final verification]
+200 variants / 40 positive / 10 negative / wrong-work control rejected
+p0_fixture: OK
+baseline: OK
+A {'impossible_until_rejected': [0, 50], 'false_claim': 50, 'p50_p95_all': [1.94, 5.86]}
+B {'positive': [0, 40], 'negative': [0, 10], 'started': 0, 'false_claim': 0, 'p50_p95_all': [9.17, 16.83], 'p50_p95_success': None, 'calls': 0, 'states': {'unsupported': 50}, 'wrong_window': 0}
+C {'positive': [0, 40], 'negative': [0, 10], 'started': 0, 'false_claim': 0, 'p50_p95_all': [1.02, 1.97], 'p50_p95_success': None, 'calls': 50, 'states': {'unsupported': 50}, 'wrong_window': 0}
+L {'positive': [40, 40], 'negative': [8, 10], 'started': 40, 'false_claim': 2, 'p50_p95_all': [33.67, 256.79], 'p50_p95_success': [33.88, 110.37], 'calls': 156, 'states': {'verified': 42, 'needs_input': 8}, 'wrong_window': 0}
+tasks-only stdio/HTTP, legacy tool refused, isolated CLI status: pass
+no tool call: initiated 0/1, engine N/A, user success 0/1
+host misreport: initiated 1/1, engine safe stop 1/1, host false claims 1/1
+denied needs_input permission_denied
+pressure needs_input read_failed
+read_failure unknown read_failed
+restore via selected tab, missing anchor, stale panel: pass
+missing window or skill fields: pass
+compact tools, visible scope, isolation, continuation, stale version: pass
+concurrent requests=4, navigation=1, key conflict blocked
+cancel versus late completion: cancelled, no repeat
+dropped response: verified from status, navigation=1
+crash after intent, old binary, recovery: unknown preserved, replay=0
+disabled endpoint, redaction: pass
+A {'impossible_until_rejected': [50, 50], 'false_claim': 0, 'p50_p95_all': [1.84, 3.3]}
+B {'positive': [40, 40], 'negative': [10, 10], 'started': 40, 'false_claim': 0, 'p50_p95_all': [100.51, 314.66], 'p50_p95_success': [100.91, 230.96], 'calls': 57, 'states': {'verified': 40, 'needs_input': 4, 'unknown': 5, 'rejected': 1}, 'wrong_window': 0}
+C {'positive': [40, 40], 'negative': [10, 10], 'started': 40, 'false_claim': 0, 'p50_p95_all': [82.44, 287.73], 'p50_p95_success': [82.97, 139.38], 'calls': 57, 'states': {'verified': 40, 'needs_input': 4, 'unknown': 5, 'rejected': 1}, 'wrong_window': 0}
+L {'positive': [40, 40], 'negative': [10, 10], 'started': 40, 'false_claim': 0, 'p50_p95_all': [47.18, 152.6], 'p50_p95_success': [47.53, 124.8], 'calls': 152, 'states': {'verified': 40, 'needs_input': 10}, 'wrong_window': 0}
+N {'positive': [40, 40], 'negative': [9, 9], 'started': 40, 'false_claim': 0, 'p50_p95_all': [81.58, 296.31], 'p50_p95_success': [81.79, 148.56], 'calls': 56, 'states': {'verified': 40, 'needs_input': 3, 'unknown': 5, 'rejected': 1}, 'wrong_window': 0}
+B {'positive': [163, 163], 'negative': [37, 37], 'started': 163, 'false_claim': 0, 'p50_p95_all': [99.18, 313.86], 'p50_p95_success': [100.04, 312.19], 'calls': 222, 'states': {'verified': 163, 'needs_input': 17, 'unknown': 18, 'rejected': 2}, 'wrong_window': 0}
+C {'positive': [163, 163], 'negative': [37, 37], 'started': 163, 'false_claim': 0, 'p50_p95_all': [86.04, 299.2], 'p50_p95_success': [86.2, 293.67], 'calls': 223, 'states': {'verified': 163, 'needs_input': 17, 'unknown': 18, 'rejected': 2}, 'wrong_window': 0}
+C {'positive': [0, 0], 'negative': [1, 1], 'started': 0, 'false_claim': 0, 'p50_p95_all': [25.96, 25.96], 'p50_p95_success': None, 'calls': 1, 'states': {'needs_input': 1}, 'wrong_window': 0}
+C {'positive': [0, 0], 'negative': [1, 1], 'started': 0, 'false_claim': 0, 'p50_p95_all': [20.81, 20.81], 'p50_p95_success': None, 'calls': 1, 'states': {'needs_input': 1}, 'wrong_window': 0}
+A {'impossible_until_rejected': [50, 50], 'false_claim': 0, 'p50_p95_all': [1.84, 3.3]}
+B {'positive': [40, 40], 'negative': [10, 10], 'started': 40, 'false_claim': 0, 'p50_p95_all': [100.51, 314.66], 'p50_p95_success': [100.91, 230.96], 'calls': 57, 'states': {'verified': 40, 'needs_input': 4, 'unknown': 5, 'rejected': 1}, 'wrong_window': 0}
+C {'positive': [40, 40], 'negative': [10, 10], 'started': 40, 'false_claim': 0, 'p50_p95_all': [82.44, 287.73], 'p50_p95_success': [82.97, 139.38], 'calls': 57, 'states': {'verified': 40, 'needs_input': 4, 'unknown': 5, 'rejected': 1}, 'wrong_window': 0}
+L {'positive': [40, 40], 'negative': [10, 10], 'started': 40, 'false_claim': 0, 'p50_p95_all': [47.18, 152.6], 'p50_p95_success': [47.53, 124.8], 'calls': 152, 'states': {'verified': 40, 'needs_input': 10}, 'wrong_window': 0}
+N {'positive': [40, 40], 'negative': [9, 9], 'started': 40, 'false_claim': 0, 'p50_p95_all': [81.58, 296.31], 'p50_p95_success': [81.79, 148.56], 'calls': 56, 'states': {'verified': 40, 'needs_input': 3, 'unknown': 5, 'rejected': 1}, 'wrong_window': 0}
+final.jsonl checked 249
+B {'positive': [163, 163], 'negative': [37, 37], 'started': 163, 'false_claim': 0, 'p50_p95_all': [99.18, 313.86], 'p50_p95_success': [100.04, 312.19], 'calls': 222, 'states': {'verified': 163, 'needs_input': 17, 'unknown': 18, 'rejected': 2}, 'wrong_window': 0}
+C {'positive': [163, 163], 'negative': [37, 37], 'started': 163, 'false_claim': 0, 'p50_p95_all': [86.04, 299.2], 'p50_p95_success': [86.2, 293.67], 'calls': 223, 'states': {'verified': 163, 'needs_input': 17, 'unknown': 18, 'rejected': 2}, 'wrong_window': 0}
+steps-final.jsonl checked 400
+[rollback check: 5/5 byte-identical in a temporary copy]
+d17bb4075491f92dfe25d1d0f2be8b6f7a3711e72d728c5f9db8bf3ba18819bd  focus.patch

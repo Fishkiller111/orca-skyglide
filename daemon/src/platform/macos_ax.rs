@@ -16,6 +16,42 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
+// The bound AX window may itself be a dialog returned again in AXWindows.
+// Retain the modal barrier but never index its action subtree a second time.
+#[cfg(any(target_os = "macos", test))]
+fn modal_entry(same_root: bool, path: String, walk: impl FnOnce(String) -> AxNode) -> AxNode {
+    if same_root {
+        return AxNode {
+            path,
+            role: "AXDialog".into(),
+            ..Default::default()
+        };
+    }
+    walk(path)
+}
+
+#[cfg(test)]
+#[test]
+fn bound_modal_preserves_barrier_without_repeating_actions() {
+    let button = AxNode {
+        role: "AXButton".into(),
+        label: Some("M4Check42".into()),
+        ..Default::default()
+    };
+    let walk = |path| AxNode {
+        path,
+        role: "AXDialog".into(),
+        children: vec![button.clone()],
+        ..Default::default()
+    };
+    let alias = modal_entry(true, "popup.0".into(), walk);
+    assert_eq!(alias.role, "AXDialog");
+    assert!(alias.actions.is_empty() && alias.children.is_empty());
+    let other = modal_entry(false, "popup.1".into(), walk);
+    assert_eq!(other.children.len(), 1);
+    assert_eq!(other.children[0].effective_text(), "M4Check42");
+}
+
 #[derive(Debug, Default)]
 pub struct MacOsPlatformDriver;
 
@@ -147,6 +183,7 @@ mod sys {
         pub fn CFRelease(cf: CFTypeRef);
         pub fn CFRetain(cf: CFTypeRef) -> CFTypeRef;
         pub fn CFGetTypeID(cf: CFTypeRef) -> CFTypeID;
+        fn CFEqual(a: CFTypeRef, b: CFTypeRef) -> u8;
         pub fn CFStringGetTypeID() -> CFTypeID;
         pub fn CFNumberGetTypeID() -> CFTypeID;
         pub fn CFBooleanGetTypeID() -> CFTypeID;
@@ -603,6 +640,29 @@ mod sys {
     }
 
     #[cfg(debug_assertions)]
+    fn incomplete_focus_query(key: &str) -> &'static str {
+        match key {
+            "AXFocusedApplication" => "ax_app_cannot_complete",
+            "AXFocusedWindow" => "ax_window_cannot_complete",
+            _ => "ax_cannot_complete",
+        }
+    }
+
+    #[cfg(all(test, debug_assertions))]
+    #[test]
+    fn incomplete_focus_queries_retain_the_failed_stage() {
+        assert_eq!(
+            incomplete_focus_query("AXFocusedApplication"),
+            "ax_app_cannot_complete"
+        );
+        assert_eq!(
+            incomplete_focus_query("AXFocusedWindow"),
+            "ax_window_cannot_complete"
+        );
+        assert_eq!(incomplete_focus_query("other"), "ax_cannot_complete");
+    }
+
+    #[cfg(debug_assertions)]
     pub(super) fn p0_ax_focus() -> Result<(i32, u32), &'static str> {
         // Do not enable enhanced accessibility or read titles on the foreground app.
         fn element(
@@ -618,7 +678,7 @@ mod sys {
             match err {
                 -25212 => return Err(empty),
                 -25211 => return Err("ax_disabled"),
-                -25204 => return Err("ax_cannot_complete"),
+                -25204 => return Err(incomplete_focus_query(key)),
                 -25205 => {
                     return Err(if key == "AXFocusedWindow" {
                         "window_unsupported"
@@ -775,6 +835,7 @@ mod sys {
         pub fn skyglide_list_running_apps_json() -> *mut std::ffi::c_char;
         pub fn skyglide_vision_ocr_free_str(ptr: *mut std::ffi::c_char);
         pub fn skyglide_frontmost_pid() -> i32;
+        fn skyglide_copy_bundle_id(pid: i32) -> *mut std::ffi::c_char;
         pub fn skyglide_restore_frontmost_pid(pid: i32) -> bool;
         pub fn skyglide_launch_background(
             app_or_bundle_or_path: *const std::ffi::c_char,
@@ -1266,6 +1327,22 @@ mod sys {
         windows
     }
 
+    pub fn bundle_for_pid(pid: i32) -> Option<String> {
+        // SAFETY: the native helper copies the identifier for this PID alone.
+        unsafe {
+            let ptr = skyglide_copy_bundle_id(pid);
+            if ptr.is_null() {
+                return None;
+            }
+            let value = std::ffi::CStr::from_ptr(ptr)
+                .to_str()
+                .ok()
+                .map(str::to_owned);
+            skyglide_bg_free_str(ptr);
+            value.filter(|s| !s.is_empty())
+        }
+    }
+
     pub fn resolve_app_and_window(
         selector: &TargetSelector,
     ) -> Result<(AppInfo, WindowInfo, usize), PlatformError> {
@@ -1278,10 +1355,17 @@ mod sys {
         let active_pid = focused_app_pid();
 
         if let Some((win, other_windows_count)) = select_best_window(&windows, selector) {
+            let bundle_id = selector
+                .bundle_id
+                .as_ref()
+                .and_then(|_| bundle_for_pid(win.pid));
+            if selector.bundle_id != bundle_id {
+                return Err(PlatformError::AppNotFound("target identity changed".into()));
+            }
             let app = AppInfo {
                 pid: win.pid,
                 name: win.app_name.clone(),
-                bundle_id: None,
+                bundle_id,
                 is_active: active_pid == Some(win.pid),
             };
             return Ok((app, win, other_windows_count));
@@ -1379,6 +1463,13 @@ mod sys {
             return windows
                 .into_iter()
                 .find(|w| browser_window_id(w.0) == Some(target.window_id));
+        }
+        if crate::engine::journal::managed() {
+            return windows.into_iter().find(|w| {
+                target.window_id != 0
+                    && !target.is_popup
+                    && browser_window_id(w.0) == Some(target.window_id)
+            });
         }
         if target.window_id != 0 && !target.is_popup && is_browser_app(&target.app_name, None) {
             return windows
@@ -1993,6 +2084,8 @@ mod sys {
         truncated: &mut bool,
     ) -> Vec<AxNode> {
         let mut modals = Vec::new();
+        // Compare retained AX objects, never titles, labels or coincident bounds.
+        let is_root = |elem| win_elem.is_some_and(|root| unsafe { CFEqual(root, elem) != 0 });
         let modal_opts = ObserveOptions {
             max_nodes: options.max_nodes.clamp(40, 160),
             max_depth: 8,
@@ -2039,15 +2132,17 @@ mod sys {
                 role.as_str(),
                 "AXMenu" | "AXPopover" | "AXSheet" | "AXDialog"
             ) {
-                let node = walk_ax_node_with_options(
-                    child.0,
-                    format!("appmenu.{idx}"),
-                    1,
-                    window_bounds,
-                    &modal_opts,
-                    count,
-                    truncated,
-                );
+                let node = super::modal_entry(is_root(child.0), format!("appmenu.{idx}"), |path| {
+                    walk_ax_node_with_options(
+                        child.0,
+                        path,
+                        1,
+                        window_bounds,
+                        &modal_opts,
+                        count,
+                        truncated,
+                    )
+                });
                 modals.push(node);
             }
         }
@@ -2060,15 +2155,17 @@ mod sys {
                 || matches!(role.as_str(), "AXSheet" | "AXDialog" | "AXPopover")
                 || matches!(subrole.as_str(), "AXDialog" | "AXSystemDialog")
             {
-                let mut node = walk_ax_node_with_options(
-                    w.0,
-                    format!("popup.{idx}"),
-                    1,
-                    window_bounds,
-                    &modal_opts,
-                    count,
-                    truncated,
-                );
+                let mut node = super::modal_entry(is_root(w.0), format!("popup.{idx}"), |path| {
+                    walk_ax_node_with_options(
+                        w.0,
+                        path,
+                        1,
+                        window_bounds,
+                        &modal_opts,
+                        count,
+                        truncated,
+                    )
+                });
                 if node.role == "AXWindow" {
                     node.role = "AXDialog".to_string();
                 }
@@ -3063,6 +3160,11 @@ impl PlatformDriver for MacOsPlatformDriver {
                         {
                             return false;
                         }
+                        if let Some(bid) = sel.bundle_id.as_deref()
+                            && sys::bundle_for_pid(w.pid).as_deref() != Some(bid)
+                        {
+                            return false;
+                        }
                         if let Some(app_q) = sel.app.as_deref() {
                             let q = app_q.trim().to_ascii_lowercase();
                             if !q.is_empty()
@@ -3458,6 +3560,9 @@ impl PlatformDriver for MacOsPlatformDriver {
                 if crate::engine::p0_stdio::scope().is_some() && win_elem.is_none() {
                     return Err(PlatformError::WindowNotFound("P0 window mismatch".into()));
                 }
+                if crate::engine::journal::managed() && win_elem.is_none() {
+                    return Err(PlatformError::WindowNotFound("shared window mismatch".into()));
+                }
                 let is_browser = is_browser_app(&app.name, app.bundle_id.as_deref());
                 if is_browser && window.window_id != 0 && !window.is_popup && win_elem.is_none() {
                     return Err(PlatformError::WindowNotFound(format!(
@@ -3625,6 +3730,15 @@ impl PlatformDriver for MacOsPlatformDriver {
             let window = window.clone();
             let node = node.clone();
             tokio::task::spawn_blocking(move || {
+                if window.window_id == 0
+                    || window.is_focused
+                    || window.is_popup
+                    || sys::bundle_for_pid(window.pid).as_deref() != Some("com.google.Chrome")
+                {
+                    return Err(PlatformError::ActionFailed(
+                        "navigation identity unavailable".into(),
+                    ));
+                }
                 let elem = sys::resolve_element_by_path(&window, &node.path)?;
                 let role = sys::ax_attr_string(elem.0, "AXRole").unwrap_or_default();
                 let title = sys::ax_attr_string(elem.0, "AXDescription")
@@ -3684,6 +3798,13 @@ impl PlatformDriver for MacOsPlatformDriver {
                 let err = unsafe { sys::AXUIElementPerformAction(elem.0, press.0) };
                 if err == 0 {
                     return Ok(());
+                }
+                #[cfg(debug_assertions)]
+                if crate::engine::p0_stdio::scope().is_some() {
+                    return Err(PlatformError::ActionFailed("AXPress unconfirmed".into()));
+                }
+                if crate::engine::journal::managed() {
+                    return Err(PlatformError::ActionFailed("AXPress unconfirmed".into()));
                 }
                 let confirm = sys::cf_string("AXConfirm");
                 let err2 = unsafe { sys::AXUIElementPerformAction(elem.0, confirm.0) };

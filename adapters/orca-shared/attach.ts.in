@@ -1,0 +1,46 @@
+  async retryBootstrap(_force=false) { return this.restartDaemon() }
+
+  async restartDaemon() {
+    return this.startDaemon()
+  }
+
+  async startDaemon(settings?: SettingsSnapshot) {
+    if (!this.attaching) this.attaching=this.attach(settings).finally(()=>{this.attaching=undefined})
+    return this.attaching
+  }
+
+  private async attach(settings?: SettingsSnapshot) {
+    try {
+      const h=await this.console.health()
+      if (!h.ready || h.version!==EXPECTED_BUNDLE_VERSION) throw Error('Shared service is in standby or incompatible')
+      if (this.state.daemonState==='running' && h.instance===this.currentInstance) {
+        return await this.refreshStatus()
+      }
+      if (h.busy) throw Error('Shared service busy. Reconnect after work settles.')
+      this.sseAbort?.abort()
+      await this.stopOverlayProcess()
+      if (this.disposed) return this.cloneState()
+      await this.console.attach(h.instance)
+      this.currentInstance=h.instance
+      this.selected='background'
+      this.state.daemonState='running'
+      this.state.daemonPath=join(sharedBase,'skyglide-daemon')
+      this.state.lastError=null
+      const cfg=settings ?? await this.readSettings()
+      await this.syncConfigToDaemon({...cfg,defaultMode:'background'})
+      if (this.state.lastError) throw Error('Shared configuration rejected')
+      await this.refreshStatus()
+      this.startEventStream()
+      await this.syncOverlayProcess(cfg)
+    } catch {
+      this.state.daemonState='error'
+      this.state.lastError='Shared service unavailable, busy or in standby. No local engine started.'
+      this.sseAbort?.abort()
+      await this.stopOverlayProcess()
+      await this.console.detach()
+    }
+    await this.updateStatusBar()
+    this.broadcastState()
+    return this.cloneState()
+  }
+

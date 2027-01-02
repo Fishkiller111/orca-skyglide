@@ -32,6 +32,10 @@ final class DaemonManager {
     func start(settings: StandaloneSettings, diagnostic: Bool = false) {
         stop()
         isStopping = false
+        if FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.skyglide-service/active") {
+            updateState(.failed("Shared SkyGlide is managed by launchd. Use its CLI or MCP client."))
+            return
+        }
         guard Self.isPortFree(port) else {
             updateState(.failed("SkyGlide standalone port 17441 is in use. Check for another copy or a custom plugin port."))
             return

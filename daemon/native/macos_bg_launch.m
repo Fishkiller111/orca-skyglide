@@ -18,6 +18,16 @@ static char *bg_copy_utf8_cstr(NSString *str) {
     return strdup(utf8);
 }
 
+char *skyglide_copy_bundle_id(int32_t pid) {
+    if (pid <= 0) return NULL;
+    @autoreleasepool {
+        NSRunningApplication *app =
+            [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid];
+        if (!app || app.isTerminated || app.processIdentifier != pid) return NULL;
+        return bg_copy_utf8_cstr(app.bundleIdentifier);
+    }
+}
+
 int32_t skyglide_frontmost_pid(void) {
     @autoreleasepool {
         NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];

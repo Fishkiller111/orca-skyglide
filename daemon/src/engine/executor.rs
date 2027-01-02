@@ -861,6 +861,9 @@ impl<T> VisualHints<T> {
 }
 
 fn ax_only() -> bool {
+    if super::journal::managed() {
+        return true;
+    }
     #[cfg(debug_assertions)]
     return super::p0_stdio::scope().is_some();
     #[cfg(not(debug_assertions))]
@@ -3080,7 +3083,7 @@ impl SkyGlideEngine {
         let cfg_snapshot = self.config.read().await.clone();
         let mode = params.mode.unwrap_or(cfg_snapshot.safety.default_mode);
         let norm_session = normalize_session_id(params.session.as_deref());
-        let launch_focus = super::focus::FocusWatch::start(&self.driver, mode).await;
+        let launch_focus = super::focus::FocusWatch::for_input(&self.driver, mode).await?;
         let want_new_window = params.new_window.unwrap_or(false);
         let is_nested = nested.is_some();
         let (run_id, cancel, _lease) = if let Some((rid, tok)) = nested {
@@ -3117,7 +3120,18 @@ impl SkyGlideEngine {
         }
 
         let obs_t0 = Instant::now();
-        let dock_lookup = self.driver.list_dock_items().await.ok();
+        // An explicit background .app path is an identity, not a fuzzy query
+        // (even the suffix "App" can otherwise win the Dock ranking).
+        let path = std::path::Path::new(&requested);
+        let direct_bundle = mode == ExecutionMode::Background
+            && path.is_absolute()
+            && path.extension().is_some_and(|v| v == "app")
+            && path.is_dir();
+        let dock_lookup = if direct_bundle {
+            None
+        } else {
+            self.driver.list_dock_items().await.ok()
+        };
         let best_dock = dock_lookup.as_ref().and_then(|(win, items)| {
             items
                 .iter()
@@ -3137,11 +3151,14 @@ impl SkyGlideEngine {
                 .max_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)))
         });
 
-        let discovered = self
-            .driver
-            .discover_apps(Some(&cleaned_query), true)
-            .await
-            .unwrap_or_default();
+        let discovered = if direct_bundle {
+            vec![]
+        } else {
+            self.driver
+                .discover_apps(Some(&cleaned_query), true)
+                .await
+                .unwrap_or_default()
+        };
         let best_discovered = discovered
             .iter()
             .map(|a| {
@@ -3194,7 +3211,9 @@ impl SkyGlideEngine {
             (None, None) => (None, None),
         };
 
-        let expanded_path = if let Some(rest) = cleaned_query.strip_prefix("~/")
+        let expanded_path = if direct_bundle {
+            requested.clone()
+        } else if let Some(rest) = cleaned_query.strip_prefix("~/")
             && let Ok(home) = std::env::var("HOME")
         {
             format!("{home}/{rest}")
@@ -3208,7 +3227,12 @@ impl SkyGlideEngine {
         let matched_candidate =
             matched_dock.is_some() || matched_discovered.is_some() || is_existing_app_path;
 
-        let canonical_fallback = if is_existing_app_path {
+        let canonical_fallback = if direct_bundle {
+            path.file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        } else if is_existing_app_path {
             expanded_path.clone()
         } else {
             canonical_open_name(&cleaned_query)
@@ -3406,6 +3430,13 @@ impl SkyGlideEngine {
 
             let disp_t0 = Instant::now();
             let open_target = app_path.clone().unwrap_or_else(|| resolved_name.clone());
+            // Discovery may have yielded while the user switched applications.
+            if launch_focus.preserved(&*self.driver).await != Some(true) {
+                return Err(PlatformError::ActionFailed(format!(
+                    "background_unavailable: {}",
+                    launch_focus.reason()
+                )));
+            }
             let bg_attempt = self
                 .driver
                 .launch_app_background(
@@ -3441,11 +3472,30 @@ impl SkyGlideEngine {
                     };
                     let win_sel = TargetSelector {
                         app: Some(resolved_name.clone()),
+                        pid: if direct_bundle { bg_out.pid } else { None },
                         ..TargetSelector::default()
                     };
                     loop {
                         if let Ok(wins) = self.driver.list_windows(&win_sel).await {
-                            if want_new_window {
+                            if direct_bundle && want_new_window {
+                                let mut fresh = wins.iter().filter(|w| {
+                                    Some(w.pid) == bg_out.pid
+                                        && w.pid > 0
+                                        && w.window_id != 0
+                                        && !w.is_popup
+                                        && w.is_on_screen
+                                        && !w.is_focused
+                                        && !before_window_ids.contains(&w.window_id)
+                                });
+                                if let Some(w) = fresh.next()
+                                    && fresh.next().is_none()
+                                {
+                                    window_id = Some(w.window_id);
+                                    resolved_window = Some(w.clone());
+                                    dedicated_window = Some(true);
+                                    break;
+                                }
+                            } else if want_new_window {
                                 if let Some(new_w) = wins
                                     .iter()
                                     .find(|w| {
@@ -3478,6 +3528,14 @@ impl SkyGlideEngine {
                         if cancel.is_cancelled() || poll_start.elapsed() >= poll_budget {
                             if want_new_window && resolved_window.is_none() {
                                 dedicated_window = Some(false);
+                                if direct_bundle {
+                                    status = "background_unavailable".into();
+                                    detail = Some(
+                                        "No unique new background window for launched process"
+                                            .into(),
+                                    );
+                                    break;
+                                }
                                 if let Ok(wins) = self.driver.list_windows(&win_sel).await
                                     && let Some((best_w, _)) = select_best_window(&wins, &win_sel)
                                 {
@@ -3850,6 +3908,7 @@ impl SkyGlideEngine {
         let started_at_ms = now_ms();
         let cfg_snapshot = self.config.read().await.clone();
         let mode = params.mode.unwrap_or(cfg_snapshot.safety.default_mode);
+        let focus = super::focus::FocusWatch::for_input(&self.driver, mode).await?;
         let norm_session = normalize_session_id(params.session.as_deref());
 
         let mut parsed_cmds = Vec::new();
@@ -3885,8 +3944,6 @@ impl SkyGlideEngine {
                 params.selector.window_id,
             )
             .await;
-
-        let focus = super::focus::FocusWatch::start(&self.driver, mode).await;
 
         // Pure launch/open_url-only plan with no target selector doesn't need an existing window!
         let all_launch_like = parsed_cmds.iter().all(|c| {
@@ -4923,6 +4980,7 @@ impl SkyGlideEngine {
         let started_at_ms = now_ms();
         let cfg_snapshot = self.config.read().await.clone();
         let mode = params.mode.unwrap_or(cfg_snapshot.safety.default_mode);
+        let focus = super::focus::FocusWatch::for_input(&self.driver, mode).await?;
         let norm_session = normalize_session_id(params.session.as_deref());
         let is_nested = nested.is_some();
         let (run_id, cancel, _lease) = if let Some((rid, tok)) = nested {
@@ -4946,8 +5004,6 @@ impl SkyGlideEngine {
                 .await;
             (rid, tok.0, Some(tok.1))
         };
-
-        let focus = super::focus::FocusWatch::start(&self.driver, mode).await;
 
         let obs_t0 = Instant::now();
         let obs_opts = ObserveOptions {
@@ -5703,6 +5759,7 @@ impl SkyGlideEngine {
         let started_at_ms = now_ms();
         let cfg_snapshot = self.config.read().await.clone();
         let mode = params.mode.unwrap_or(cfg_snapshot.safety.default_mode);
+        let focus = super::focus::FocusWatch::for_input(&self.driver, mode).await?;
         let norm_session = normalize_session_id(params.session.as_deref());
         let max_rounds = params
             .rounds
@@ -6033,7 +6090,6 @@ impl SkyGlideEngine {
                 .await?;
             reads += 1;
         }
-        let focus = super::focus::FocusWatch::start(&self.driver, mode).await;
         let old_receipt = required.is_some_and(|r| snap.contains_text(r));
         let mut queue_ms = lock_start.elapsed().as_millis() as u64;
         if protected {

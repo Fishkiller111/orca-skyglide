@@ -11,7 +11,26 @@ use std::{
 pub(crate) fn digest(s: &str) -> String {
     blake3::hash(s.as_bytes()).to_hex().to_string()
 }
+#[cfg(unix)]
+static SERVICE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+pub(crate) fn managed() -> bool {
+    #[cfg(unix)]
+    return SERVICE_DIR.get().is_some();
+    #[cfg(not(unix))]
+    false
+}
+#[cfg(unix)]
+pub(super) fn use_service_dir(dir: PathBuf) -> io::Result<()> {
+    SERVICE_DIR
+        .set(dir)
+        .map_err(|_| io::ErrorKind::AlreadyExists.into())
+}
 pub(crate) fn root() -> io::Result<PathBuf> {
+    #[cfg(unix)]
+    if let Some(dir) = SERVICE_DIR.get() {
+        private_dir(dir)?;
+        return Ok(dir.clone());
+    }
     let path = if let Some(p) = std::env::var_os("SKYGLIDE_TASK_DIR") {
         PathBuf::from(p)
     } else {

@@ -38,6 +38,15 @@ fn entry(
         println!("{{\"accessibilityTrusted\":{}}}", check_ax());
         return Ok(());
     }
+    #[cfg(unix)]
+    if args.get(1).is_some_and(|s| s == "--shared-service") {
+        anyhow::ensure!(args.len() == 2, "shared service takes no other flags");
+        // Keep the same main-thread AX admission contract as isolated stdio.
+        return tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(skyglide_daemon::engine::shared::start());
+    }
     normal(args)
 }
 
@@ -46,12 +55,33 @@ async fn run(args: Vec<String>) -> anyhow::Result<()> {
     if args
         .iter()
         .skip(1)
-        .any(|a| a.starts_with("--p0-doubao-stdio"))
+        .any(|a| a.starts_with("--p0-doubao-stdio") || a.starts_with("--p0-panel-stdio"))
     {
         #[cfg(debug_assertions)]
         return skyglide_daemon::engine::p0_stdio::start(&args).await;
         #[cfg(not(debug_assertions))]
         anyhow::bail!("P0 stdio requires a debug build");
+    }
+    #[cfg(unix)]
+    if args.get(1).is_some_and(|s| s.starts_with("--shared")) {
+        use skyglide_daemon::engine::shared;
+        return match args.as_slice() {
+            [_, flag, name] if flag == "--shared-mcp" => shared::stdio(name).await,
+            [_, flag, name, scope] if flag == "--shared-grant" => shared::provision(name, scope),
+            _ => anyhow::bail!("invalid shared service arguments"),
+        };
+    }
+    // The managed copy cannot accidentally start a legacy TCP server or
+    // silently route an unqualified CLI call to an old plug-in.
+    if std::env::current_exe()?
+        .parent()
+        .and_then(|p| p.file_name())
+        .is_some_and(|n| n == ".skyglide-service")
+    {
+        anyhow::ensure!(
+            args.get(1).is_some_and(|x| x == "cli") && args.get(2).is_some_and(|x| x == "--shared"),
+            "use cli --shared CLIENT or --shared-mcp CLIENT"
+        );
     }
     if let Some(cli_args) = skyglide_daemon::cli::cli_args_from_argv(&args) {
         let code = skyglide_daemon::cli::run_cli(&cli_args).await;
