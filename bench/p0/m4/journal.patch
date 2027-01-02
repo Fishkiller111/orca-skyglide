@@ -1,0 +1,112 @@
+--- a/daemon/src/engine/draft.rs
++++ b/daemon/src/engine/draft.rs
+@@ -419,6 +419,7 @@
+         raw: &RawAxTree,
+         node: &AxNode,
+         step: &str,
++        mut intent: Value,
+     ) -> Check<()> {
+         self.guard(watch).await?;
+         let command = DslCommand::Invoke {
+@@ -445,7 +446,12 @@
+         {
+             return Err("unsafe_target");
+         }
+-        self.patch(json!({"step":step,"status":"verifying","attempts":self.state["attempts"].as_u64().unwrap()+1}))?;
++        // Commit the revalidated identity and navigation intent together. No
++        // native action is allowed until the durable CAS and live guards pass.
++        intent["step"] = json!(step);
++        intent["status"] = json!("verifying");
++        intent["attempts"] = json!(self.state["attempts"].as_u64().unwrap() + 1);
++        self.patch(intent)?;
+         self.guard(watch).await?;
+         if self.j.read(&self.id).map_err(|_| "journal_unavailable")?["version"]
+             != self.state["version"]
+@@ -485,7 +491,8 @@
+                 if account != current || tab.path != next.path || tab.bounds != next.bounds {
+                     return Err("origin_changed");
+                 }
+-                self.press(&watch, &fresh, next, "restore_top").await?;
++                self.press(&watch, &fresh, next, "restore_top", json!({}))
++                    .await?;
+                 sleep(Duration::from_millis(85)).await;
+                 raw = read(&engine, &sel).await?;
+                 if page::home_account(&raw)? != account || page::top_anchor(&raw)?.is_some() {
+@@ -509,8 +516,6 @@
+             let original = page::select(&raw, &first, i.position, i.pinned)?;
+             let work = &original.work_ref;
+             let title = original.node.effective_text();
+-            self.patch(json!({"work_ref":work,"owner_hash":first.account,"title_hash":digest(&title),"step":"rebind",
+-                "position":i.position,"include_pinned":i.pinned,"candidates":first.candidates.iter().take(40).map(|c|&c.work_ref).collect::<Vec<_>>() }))?;
+             let fresh = read(&engine, &sel).await?;
+             let next = page::grid(&fresh, &[])?;
+             if next.account != first.account {
+@@ -520,7 +525,13 @@
+             if !i.pinned && bound.pinned {
+                 return Err("pin_changed");
+             }
+-            self.press(&watch, &fresh, &bound.node, "open_work").await?;
++            let intent = json!({
++                "work_ref":work, "owner_hash":first.account, "title_hash":digest(&title),
++                "position":i.position, "include_pinned":i.pinned,
++                "candidates":first.candidates.iter().take(40).map(|c|&c.work_ref).collect::<Vec<_>>()
++            });
++            self.press(&watch, &fresh, &bound.node, "open_work", intent)
++                .await?;
+         }
+         let owner = self.state["owner_hash"].as_str().unwrap().to_owned();
+         let title_hash = self.state["title_hash"].as_str().unwrap().to_owned();
+@@ -559,7 +570,8 @@
+                     if next.path != button.path || next.bounds != button.bounds {
+                         return Err("entry_changed");
+                     }
+-                    self.press(&watch, &again, next, "open_comments").await?;
++                    self.press(&watch, &again, next, "open_comments", json!({}))
++                        .await?;
+                     opened = true;
+                 }
+                 Err(_) => return Err("panel_closed"),
+@@ -572,17 +584,24 @@
+                     if prior.as_ref() != Some(&(count, refs.clone())) {
+                         return Err("comments_changed");
+                     }
+-                    self.patch(json!({"step":"match_comment","status":"running","visible_main_comments":count,"scope":"visible_main_comments_only"}))?;
+-                    let comment = match (selected.as_deref(), refs.as_slice()) {
+-                        (Some(id), _) if refs.iter().any(|r| r == id) => id,
+-                        (Some(_), _) => return Err("choice_expired"),
+-                        (_, []) => return Err("not_in_visible_scope"),
+-                        (_, [only]) => only,
+-                        _ => {
+-                            self.patch(
+-                                json!({"choices":refs.into_iter().take(8).collect::<Vec<_>>() }),
+-                            )?;
+-                            return Err("ambiguous_comment");
++                    // No side effect between matching and drafting. Store scope
++                    // in the same version as the outcome, including safe stops.
++                    let choice = match (selected.as_deref(), refs.as_slice()) {
++                        (Some(id), _) if refs.iter().any(|r| r == id) => Ok(id),
++                        (Some(_), _) => Err("choice_expired"),
++                        (_, []) => Err("not_in_visible_scope"),
++                        (_, [only]) => Ok(only.as_str()),
++                        _ => Err("ambiguous_comment"),
++                    };
++                    let comment = match choice {
++                        Ok(id) => id,
++                        Err(reason) => {
++                            let choices = refs.iter().take(8).collect::<Vec<_>>();
++                            return self.patch(json!({
++                                "step":"match_comment", "status":"needs_input", "reason":reason,
++                                "visible_main_comments":count, "scope":"visible_main_comments_only",
++                                "choices":choices
++                            }));
+                         }
+                     };
+                     self.guard(&watch).await?;
+@@ -593,6 +612,7 @@
+                         _ => "你好，谢谢你的留言！方便再补充一下具体需求吗？",
+                     };
+                     return self.patch(json!({"status":"verified","step":"draft","completed_scope":"draft_only","comment_ref":comment,
++                        "visible_main_comments":count, "scope":"visible_main_comments_only",
+                         "draft":draft,"choices":[],"focusPreserved":true,"summary":"已核对作品和可见留言，草稿已生成，未发送。",
+                         "evidence":["work_identity_matched","comment_unique","draft_linked"]}));
+                 }

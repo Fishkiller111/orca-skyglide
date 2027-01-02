@@ -172,6 +172,7 @@ pub fn build_router(engine: Arc<SkyGlideEngine>) -> Router {
 
     Router::new()
         .route("/mcp", post(handle_mcp_http))
+        .route("/mcp/tasks", post(crate::mcp::tasks::http))
         .route("/health", get(health_handler))
         .route("/status", get(status_handler))
         .route("/lanes", get(lanes_handler))

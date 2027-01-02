@@ -1,0 +1,21 @@
+[ci-check-plugin] Manifest v0.9.2 & assets OK
+[ci-check-plugin] 5-language i18n parity OK (393 keys × 5 locales)
+[ci-check-plugin] Bootstrap download/SHA-256/extract verification OK
+▶ SkyGlide binary bootstrap
+✔ SkyGlide binary bootstrap (129.411833ms)
+▶ SkyGlide worker
+✔ SkyGlide worker (62.647ms)
+▶ SkyGlide panel (v1.2 Skydive 3-View UI)
+✔ SkyGlide panel (v1.2 Skydive 3-View UI) (152.781083ms)
+▶ SkyGlide i18n
+✔ SkyGlide i18n (57.213334ms)
+▶ SkyGlide daemon lifecycle & stale-port self-healing
+✔ SkyGlide daemon lifecycle & stale-port self-healing (864.507667ms)
+ℹ tests 31
+ℹ suites 5
+ℹ pass 31
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1545.374291

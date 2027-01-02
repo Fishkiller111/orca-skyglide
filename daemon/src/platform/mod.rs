@@ -1625,6 +1625,23 @@ pub trait PlatformDriver: Send + Sync {
     async fn frontmost_pid(&self) -> Option<i32> {
         None
     }
+    /// Detect a window switch even if the user stays in the same process.
+    async fn focus_identity(&self) -> Option<(i32, Option<u32>)> {
+        let pid = self.frontmost_pid().await?;
+        let windows = self
+            .list_windows(&TargetSelector {
+                pid: Some(pid),
+                ..Default::default()
+            })
+            .await
+            .ok()?;
+        let mut focused = windows.iter().filter(|w| w.is_focused);
+        let id = focused
+            .next()
+            .map(|w| w.window_id)
+            .filter(|id| *id != 0 && focused.next().is_none());
+        Some((pid, id))
+    }
     /// Restores foreground focus to `pid` if another app stole focus during a background op.
     async fn restore_frontmost_pid(&self, pid: i32) -> bool {
         let _ = pid;
@@ -1652,6 +1669,18 @@ pub trait PlatformDriver: Send + Sync {
 
     async fn focus_window(&self, window: &WindowInfo) -> Result<(), PlatformError>;
     async fn ax_press(&self, window: &WindowInfo, node_path: &str) -> Result<(), PlatformError>;
+    /// Only exact, pre-validated navigation controls. Never fall back to a
+    /// parent, coordinates, key events or AXConfirm for the draft skill.
+    async fn press_navigation(
+        &self,
+        window: &WindowInfo,
+        node: &AxNode,
+    ) -> Result<(), PlatformError> {
+        let _ = (window, node);
+        Err(PlatformError::Unsupported(
+            "checked navigation unavailable".into(),
+        ))
+    }
     /// Background Tier 1: performs `AXPress` on `node_path`, automatically walking up 1-4
     /// `AXParent` ancestors when the resolved node is `AXStaticText` or lacks `AXPress`.
     async fn ax_press_or_ancestor(

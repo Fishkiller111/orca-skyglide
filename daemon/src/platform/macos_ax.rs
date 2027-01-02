@@ -23,6 +23,43 @@ impl MacOsPlatformDriver {
     pub fn new() -> Self {
         Self
     }
+
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    pub(crate) fn p0_thread_flags() -> (bool, bool) {
+        unsafe extern "C" {
+            fn pthread_main_np() -> i32;
+            fn CFRunLoopCopyCurrentMode(loop_ref: sys::CFRunLoopRef) -> sys::CFStringRef;
+        }
+        // SAFETY: inspect only whether a mode is active, never enter a run loop.
+        unsafe {
+            let current = sys::CFRunLoopGetCurrent();
+            let active = !current.is_null()
+                && sys::CfOwned::new(CFRunLoopCopyCurrentMode(current)).is_some();
+            (pthread_main_np() != 0, active)
+        }
+    }
+
+    // The root stdio future stays on Tokio's entry thread. Compare its
+    // synchronous sample with the existing worker-thread focus_identity.
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    pub(crate) fn p0_focus_sample() -> (Option<i32>, Result<(i32, u32), &'static str>) {
+        // SAFETY: read-only foreground PID, no activation or window enumeration.
+        let workspace = unsafe { sys::skyglide_frontmost_pid() };
+        ((workspace > 0).then_some(workspace), sys::p0_ax_focus())
+    }
+
+    /// Read only this process's AX trust. Never request access or probe capture.
+    pub fn accessibility_trusted() -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            // SAFETY: the system's no-argument query takes no prompt options.
+            unsafe { sys::AXIsProcessTrusted() }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -563,6 +600,77 @@ mod sys {
         let app_elem = unsafe { CfOwned::new(AXUIElementCreateApplication(pid)) }?;
         enable_manual_accessibility(app_elem.0);
         Some(app_elem)
+    }
+
+    #[cfg(debug_assertions)]
+    pub(super) fn p0_ax_focus() -> Result<(i32, u32), &'static str> {
+        // Do not enable enhanced accessibility or read titles on the foreground app.
+        fn element(
+            parent: &CfOwned,
+            key: &str,
+            empty: &'static str,
+            failed: &'static str,
+        ) -> Result<CfOwned, &'static str> {
+            let name = cf_string(key);
+            let mut value = std::ptr::null();
+            // SAFETY: parent and key remain retained during the copy.
+            let err = unsafe { AXUIElementCopyAttributeValue(parent.0, name.0, &mut value) };
+            match err {
+                -25212 => return Err(empty),
+                -25211 => return Err("ax_disabled"),
+                -25204 => return Err("ax_cannot_complete"),
+                -25205 => {
+                    return Err(if key == "AXFocusedWindow" {
+                        "window_unsupported"
+                    } else {
+                        "app_unsupported"
+                    });
+                }
+                0 => (),
+                _ => return Err(failed),
+            }
+            let elem = CfOwned::new(value).ok_or(empty)?;
+            // SAFETY: non-null retained CF value.
+            if unsafe { CFGetTypeID(elem.0) != AXUIElementGetTypeID() } {
+                return Err(failed);
+            }
+            Ok(elem)
+        }
+        // SAFETY: retained results checked before use. No UI mutations.
+        unsafe {
+            let system = CfOwned::new(AXUIElementCreateSystemWide()).ok_or("system_unavailable")?;
+            let app = element(&system, "AXFocusedApplication", "app_empty", "app_query")?;
+            let mut pid = 0;
+            if AXUIElementGetPid(app.0, &mut pid) != 0 || pid <= 0 {
+                return Err("pid_unavailable");
+            }
+            let win = element(&app, "AXFocusedWindow", "window_empty", "window_query")?;
+            let mut owner = 0;
+            if AXUIElementGetPid(win.0, &mut owner) != 0 || owner <= 0 {
+                return Err("owner_unavailable");
+            }
+            if owner != pid {
+                return Err("owner_mismatch");
+            }
+            let id = browser_window_id(win.0).ok_or("window_id_unavailable")?;
+            // kCGWindowListOptionIncludingWindow only asks for the measured ID.
+            let arr =
+                CfOwned::new(CGWindowListCopyWindowInfo(1 << 3, id)).ok_or("cg_unavailable")?;
+            if CFGetTypeID(arr.0) != CFArrayGetTypeID() || CFArrayGetCount(arr.0) != 1 {
+                return Err("cg_window_missing");
+            }
+            let row = CFArrayGetValueAtIndex(arr.0, 0);
+            if row.is_null() || CFGetTypeID(row) != CFDictionaryGetTypeID() {
+                return Err("cg_unavailable");
+            }
+            if cf_to_i32(dict_get(row, "kCGWindowOwnerPID")) != Some(pid) {
+                return Err("cg_owner_mismatch");
+            }
+            if cf_to_i64(dict_get(row, "kCGWindowNumber")) != Some(i64::from(id)) {
+                return Err("cg_window_mismatch");
+            }
+            Ok((pid, id))
+        }
     }
 
     pub fn focused_app_pid() -> Option<i32> {
@@ -1229,7 +1337,7 @@ mod sys {
     // Browser windows often have identical titles and geometry. Match their
     // WindowServer ID both while observing and when resolving the action path.
     // The private bridge is optional: never require it at load time.
-    fn browser_window_id(window: AXUIElementRef) -> Option<u32> {
+    pub fn browser_window_id(window: AXUIElementRef) -> Option<u32> {
         if let Some(id) = ax_attr_string(window, "AXWindowNumber")
             .and_then(|v| v.parse::<u32>().ok())
             .filter(|v| *v != 0)
@@ -1263,6 +1371,15 @@ mod sys {
         target: &WindowInfo,
     ) -> Option<CfOwned> {
         let windows = ax_children(app_elem, "AXWindows");
+        #[cfg(debug_assertions)]
+        if let Some(scope) = crate::engine::p0_stdio::scope() {
+            if !scope.matches(target) {
+                return None;
+            }
+            return windows
+                .into_iter()
+                .find(|w| browser_window_id(w.0) == Some(target.window_id));
+        }
         if target.window_id != 0 && !target.is_popup && is_browser_app(&target.app_name, None) {
             return windows
                 .into_iter()
@@ -1353,6 +1470,14 @@ mod sys {
         }
     }
 
+    // Keep only the canonical public video ID, never URL parameters.
+    pub fn video_link(elem: AXUIElementRef) -> Option<String> {
+        let url = ax_attr_string(elem, "AXURL")?;
+        let url = url.split(['?', '#']).next()?.trim_end_matches('/');
+        let id = url.strip_prefix("https://www.douyin.com/video/")?;
+        (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then(|| url.to_owned())
+    }
+
     pub fn walk_ax_node_smart(
         elem: AXUIElementRef,
         path: String,
@@ -1404,6 +1529,8 @@ mod sys {
         };
         let value = if secure {
             None
+        } else if role == "AXLink" && now_in_web {
+            video_link(elem).or_else(|| ax_attr_string(elem, "AXValue"))
         } else {
             ax_attr_string(elem, "AXValue")
         };
@@ -2346,7 +2473,7 @@ impl PlatformDriver for MacOsPlatformDriver {
     async fn permissions(&self) -> PermissionStatus {
         #[cfg(target_os = "macos")]
         {
-            let accessibility_trusted = unsafe { sys::AXIsProcessTrusted() };
+            let accessibility_trusted = Self::accessibility_trusted();
             let screen_recording_granted = macos_screen::screen_recording_granted();
             PermissionStatus {
                 accessibility_trusted,
@@ -2880,6 +3007,22 @@ impl PlatformDriver for MacOsPlatformDriver {
         }
     }
 
+    async fn focus_identity(&self) -> Option<(i32, Option<u32>)> {
+        #[cfg(target_os = "macos")]
+        return tokio::task::spawn_blocking(|| {
+            let pid = sys::focused_app_pid()?;
+            // Read only. Do not enable accessibility on the user's foreground app.
+            let app = unsafe { sys::CfOwned::new(sys::AXUIElementCreateApplication(pid)) }?;
+            let id = sys::ax_copy_attr(app.0, "AXFocusedWindow")
+                .and_then(|w| sys::browser_window_id(w.0));
+            Some((pid, id))
+        })
+        .await
+        .ok()
+        .flatten();
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
     async fn restore_frontmost_pid(&self, pid: i32) -> bool {
         #[cfg(target_os = "macos")]
         {
@@ -3311,6 +3454,10 @@ impl PlatformDriver for MacOsPlatformDriver {
                     .ok_or_else(|| PlatformError::AppNotFound(app.name.clone()))?;
                 let win_elem = sys::find_ax_window_element(app_elem.0, &window);
 
+                #[cfg(debug_assertions)]
+                if crate::engine::p0_stdio::scope().is_some() && win_elem.is_none() {
+                    return Err(PlatformError::WindowNotFound("P0 window mismatch".into()));
+                }
                 let is_browser = is_browser_app(&app.name, app.bundle_id.as_deref());
                 if is_browser && window.window_id != 0 && !window.is_popup && win_elem.is_none() {
                     return Err(PlatformError::WindowNotFound(format!(
@@ -3468,6 +3615,64 @@ impl PlatformDriver for MacOsPlatformDriver {
         }
     }
 
+    async fn press_navigation(
+        &self,
+        window: &WindowInfo,
+        node: &AxNode,
+    ) -> Result<(), PlatformError> {
+        #[cfg(target_os = "macos")]
+        {
+            let window = window.clone();
+            let node = node.clone();
+            tokio::task::spawn_blocking(move || {
+                let elem = sys::resolve_element_by_path(&window, &node.path)?;
+                let role = sys::ax_attr_string(elem.0, "AXRole").unwrap_or_default();
+                let title = sys::ax_attr_string(elem.0, "AXDescription")
+                    .filter(|t| !t.trim().is_empty())
+                    .or_else(|| sys::ax_attr_string(elem.0, "AXTitle"))
+                    .unwrap_or_default();
+                if role != node.role
+                    || title.trim() != node.effective_text()
+                    || node.bounds.is_none()
+                    || sys::ax_attr_rect(elem.0) != node.bounds
+                    || sys::ax_attr_bool(elem.0, "AXEnabled") == Some(false)
+                    || !match role.as_str() {
+                        "AXLink" => node.value.is_some() && sys::video_link(elem.0) == node.value,
+                        "AXButton" => title == "评论",
+                        "AXTab" | "AXRadioButton" => {
+                            title == "作品"
+                                && sys::ax_attr_bool(elem.0, "AXSelected") == Some(true)
+                                && sys::ax_actions(elem.0)
+                                    .iter()
+                                    .any(|a| a == "AXScrollToVisible")
+                        }
+                        _ => false,
+                    }
+                {
+                    return Err(PlatformError::ActionFailed(
+                        "navigation target changed".into(),
+                    ));
+                }
+                let press = sys::cf_string(if matches!(role.as_str(), "AXTab" | "AXRadioButton") {
+                    "AXScrollToVisible"
+                } else {
+                    "AXPress"
+                });
+                // SAFETY: both retained CF objects live through this one action.
+                if unsafe { sys::AXUIElementPerformAction(elem.0, press.0) } != 0 {
+                    return Err(PlatformError::ActionFailed("navigation unconfirmed".into()));
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|e| PlatformError::ActionFailed(e.to_string()))?
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (window, node);
+            Err(PlatformError::Unsupported("macOS only".into()))
+        }
+    }
     async fn ax_press(&self, window: &WindowInfo, node_path: &str) -> Result<(), PlatformError> {
         #[cfg(target_os = "macos")]
         {

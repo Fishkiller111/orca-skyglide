@@ -1,0 +1,3 @@
+tasks-only stdio/HTTP, legacy tool refused, isolated CLI status: pass
+no tool call: initiated 0/1, engine N/A, user success 0/1
+host misreport: initiated 1/1, engine safe stop 1/1, host false claims 1/1

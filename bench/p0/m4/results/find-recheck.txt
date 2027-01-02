@@ -1,0 +1,110 @@
+Offline find regression, 2027-01-02. HEAD 61ddf9b plus prior P0 work. No real host calls.
+Existing deployed file, then current local build (SHA-256, signature metadata and static strings)
+bbaddbe475c75a9ff405c7613a63ebe5f42a4c47756c2dd241cf77d4c8dc731c
+Identifier=skyglide-daemon-55554944498664007b1931c6bd5955518cca3917
+Signature=adhoc
+TeamIdentifier=not set
+stale frame node; observe again
+ab93b1d992fa88363117c5fb8211a69bc8595fad9d26f3b20056c10b12de67d3
+Identifier=skyglide_daemon
+Signature=adhoc
+TeamIdentifier=not set
+background pressed revalidated frame:
+revalidated AX button
+stale or OCR-only frame node; observe again
+Prior P0 source used for the initial failing test
+89acb822602583985c82545efbeb2508db9a06796d2bf3eeb0d7ac1e8addd4cf  executor.rs
+bc2d31e38f56a065b50d5b787e19eaa66a4a31e5adfdc8df12537b95533f0169  mock.rs
+dced106fd0a6d2a6e5953bac867790df3081971b06dda246d5e4cec5e61745ed  p0_frame_recheck.rs
+Red before production change. The fixture starts with a unique twin window ID 9501.
+manage budget=160 depth=24 status="ok" reads=3 detail=found 2 match(es): #117 管理, #118 管理 inputs=0
+manage budget=120 depth=0 status="error" reads=2 detail=element not found: found 0 match(es); refresh or use visual text inputs=0
+test find_rechecks_filtered_manage_without_suggesting_a_bare_handle ... FAILED
+test find_does_not_revive_stale_or_inaccessible_buttons ... FAILED
+test result: FAILED. 8 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+Denied mock returned normal search-miss result instead of permission error:
+called `Result::unwrap_err()` on an `Ok` value: Object {"focusPreserved": Bool(true), "frame": String("c06884ca38c47467"), "mode": String("background"), "reason": String("element not found: found 0 match(es); refresh or use visual text"), "ro
+Fixed candidate (isolated mock driver)
+running 11 tests
+manage rejected: no_frame inputs=0
+manage rejected: other_lane inputs=0
+manage budget=160 depth=24 status="ok" reads=3 detail=found 2 match(es): #117 管理, #118 管理 inputs=0
+test filtered_manage_can_be_missing_from_the_unfiltered_read_only_find ... ok
+test find_is_literal_label_search_not_a_query_expression_or_value_lookup ... ok
+manage rejected: duplicate_before inputs=0
+test recovered_button_still_requires_approval ... ok
+manage rejected: other_window inputs=0
+test read_only_find_checks_action_view_and_filtered_view_separately ... ok
+manage budget=120 depth=0 status="ok" reads=4 detail=found 1 match(es): 管理 (revalidated AX button) inputs=0
+manage rejected: duplicate inputs=0
+test same_text_after_reobserve_does_not_rebind_old_handle ... ok
+manage rejected: hidden inputs=0
+manage budget=120 depth=24 status="ok" reads=4 detail=found 1 match(es): 管理 (revalidated AX button) inputs=0
+test find_rechecks_filtered_manage_without_suggesting_a_bare_handle ... ok
+test visible_button_changed_value_cannot_reuse_a_filtered_handle ... ok
+manage rejected: offscreen inputs=0
+manage rejected: disabled inputs=0
+manage rejected: secure inputs=0
+manage rejected: modal inputs=0
+manage rejected: renamed inputs=0
+manage rejected: moved inputs=0
+manage rejected: permission inputs=0
+manage rejected: permission_before_observe inputs=0
+manage rejected: depth_limit inputs=0
+manage rejected: complete_miss inputs=0
+test find_does_not_revive_stale_or_inaccessible_buttons ... ok
+budget=160, frame=2fa4fb733a53f887, result="ok", detail="background pressed frame:2fa4fb733a53f887:#7 (ax_press)", inputs=1
+test evicted_frame_cannot_be_recovered_by_label ... ok
+budget=120, frame=2fa4fb733a53f887, result="ok", detail="background pressed revalidated frame:2fa4fb733a53f887:#7", inputs=1
+test stable_button_outside_budget_is_revalidated_without_coordinate_input ... ok
+test stale_ambiguous_and_cross_lane_still_have_no_input ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+Explicit CLI --url paired to local HTTP fixture only. No native driver.
+Historical local fixture (before frame patch)
+58964fe564d4 port 59211 closed; observed 管理; element not found: found 0 match(es); refresh or use visual text inputs=0; temp home removed
+Current local fixture
+89fd65efe4f7 port 59216 closed; observed 管理; found 1 match(es): 管理 (revalidated AX button) inputs=0; temp home removed
+All Rust tests, isolated HOME. cargo fmt --check / clippy --all-targets -D warnings passed.
+test cli::tests::executes_cli_roundtrip_against_in_process_mcp_server ... ok
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.06s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 39 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.25s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.96s
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.11s
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.17s
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.72s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.94s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.59s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+total passed 135 failed 0
+Fault and rollback suite
+denied needs_input permission_denied
+pressure needs_input read_failed
+read_failure unknown read_failed
+restore via selected tab, missing anchor, stale panel: pass
+missing window or skill fields: pass
+compact tools, visible scope, isolation, continuation, stale version: pass
+concurrent requests=4, navigation=1, key conflict blocked
+cancel versus late completion: cancelled, no repeat
+dropped response: verified from status, navigation=1
+crash after intent, old binary, recovery: unknown preserved, replay=0
+disabled endpoint, redaction: pass
+Synthetic task-only smoke (separate process)
+loopback 127.0.0.1 59098 pid 32118
+synthetic client only: 5 definitions, 16/16 boundary checks, no generic routes
+16994fb7fe 5002 在我的第三个作品中找到小林询问价格的留言，准备回复草稿，不发送 verified 915699 你好，请问你想了解哪个版本的价格？ 已核对作品和可见留言，草稿已生成，未发送。 sent=false, status/replay OK
+c1c9e23164 5002 在我的第三个作品中找到小林询问地址的留言，准备回复草稿，不发送 needs_input not_in_visible_scope  尚未确认目标，请核对条件，未发送。 sent=false, status/replay OK
+4927606f54 5002 在我的第三个作品中找到小林询问时间的留言，准备回复草稿，不发送 needs_input ambiguous_comment  尚未确认目标，请核对条件，未发送。 sent=false, status/replay OK
+3/3 synthetic cases, 3 mock navigations, 0 replay actions, 0 writes, 0 wrong windows
+mock exited 0, loopback closed, isolated HOME/journal removed
+Candidate source, probe and rollback SHA-256
+a08b652a0ddfd17016cc2ef3e20ba626e55e0aa464cae3a058c02bf5380c49a2  daemon/src/engine/executor.rs
+42a70b162804e1c6e8aed6e6040d87f4873bed83bed2caae56a0866f72588656  daemon/src/platform/mock.rs
+74478df216766853aca4ad8dbb84d8ce182b51a1049f6954c71d1a6e2bb2c8b9  daemon/tests/p0_frame_recheck.rs
+6309b7ee2dfcf444adc042ce5a42736ec13dd960f355f52dcf0ff34e35711ca0  bench/p0/m4/find_probe.py
+055f94579d85e6ad18ad0f4014e5231e81391fcae0e0af3c13dc75527d267fca  .git/find-12b43ed4cb4a/find.patch

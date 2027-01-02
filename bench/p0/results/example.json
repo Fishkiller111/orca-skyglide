@@ -1,0 +1,54 @@
+{
+  "source": "Synthetic AX only",
+  "request": {
+    "request_id": "fault-demo",
+    "app": "Google Chrome",
+    "windowId": 5002,
+    "goal": "在我的第三个作品中找到小林询问价格的留言，准备回复草稿，不发送",
+    "mode": "background",
+    "skill": "douyin.prepare_reply_draft",
+    "params": {
+      "author": "小林",
+      "comment_hint": "价格",
+      "position": 3,
+      "order": "visual",
+      "include_pinned": true
+    }
+  },
+  "result": {
+    "attempts": 1,
+    "candidates": [
+      "915657",
+      "915658",
+      "915659",
+      "915660"
+    ],
+    "choices": [],
+    "comment_ref": "915699",
+    "completed_scope": "draft_only",
+    "draft": "你好，请问你想了解哪个版本的价格？",
+    "evidence": [
+      "work_identity_matched",
+      "comment_unique",
+      "draft_linked"
+    ],
+    "focusPreserved": true,
+    "include_pinned": true,
+    "pid": 1002,
+    "position": 3,
+    "reason": null,
+    "scope": "visible_main_comments_only",
+    "sent": false,
+    "status": "verified",
+    "step": "draft",
+    "summary": "已核对作品和可见留言，草稿已生成，未发送。",
+    "task_id": "810b73dc87fc63ef58528204bf95ef2757a283fa55638ead510bd70d0a9a058f",
+    "version": 6,
+    "visible_main_comments": 3,
+    "windowId": 5002,
+    "work_ref": "915659"
+  },
+  "actions": [
+    "作品915659"
+  ]
+}

@@ -1,0 +1,77 @@
+M4 frame recheck 2027-01-02 | HEAD 61ddf9bc452d509d71c85dffa7046f0a255328bc + local P0
+Original selected events (worker observation output + coordinator-provided reason and telemetry)
+observe: aa4b1fa7d0a89a1b then 119cda260b9b4bc6 #7 btn 设置, session suffix 4f8a277d0904, pid 23384, windowId 20072
+run_2c478076 click frame:119cda260b9b4bc6:#7 => error stale frame node; observe again, returned 4cd5100c0a906d10, dispatchMs=0 firstInputMs=null focusPreserved=true
+New session suffix 60cd3197de9a. Selected metadata only. probe3=find 设置, probe5=find 插件 · 技能, eligible=#2 link 插件 · 技能 ⇧ ⌘ S, inside=#12 btn 管理 and #14 select 添加
+{"k":"probe1","frame":"b6f9ce8703922edf","win":20072,"okWindow":true,"focused":false,"modal":false,"truncated":false,"settingsCount":4,"exactSettings":0}
+{"k":"probe3","frame":"b6f9ce8703922edf","status":"ok","step":"ok","run":"run_c07fa9af","focusPreserved":true,"win":20072,"okWindow":true,"focused":false,"foundCount":"4","settingsCount":4,"exactSettings":0}
+{"k":"probe5","frame":"6e94572f940baa97","status":"ok","step":"ok","run":"run_a60f56ab","focusPreserved":true,"win":20072,"okWindow":true,"focused":false,"foundCount":"3","settingsCount":4,"exactSettings":0}
+{"k":"eligible","frame":"6e94572f940baa97","id":"#2"}
+{"k":"navigation","frame":"4b1f483768477a9f","status":"ok","step":"ok","run":"run_45ce0acd","focusPreserved":true,"win":20072,"okWindow":true,"focused":false,"settingsCount":4,"exactSettings":0,"route":"background_ax","change":true,"dispatch":3,"firstInput":231}
+{"k":"inside","frame":"e38c59e1a8151535","win":20072,"okWindow":true,"focused":false,"modal":false,"truncated":false,"settingsCount":4,"exactSettings":0}
+{"k":"manage read-only find (transcribed from filtered result)","frame":"637fc41133adecc0","status":"error","step":"error","reason":"found 0 match","run":"run_ce294243","focusPreserved":true,"win":20072,"okWindow":true,"focused":false}
+Pre-fix synthetic reproduction
+budget=160, frame=5e6011fc8576b6d2, result="ok", detail="background pressed frame:5e6011fc8576b6d2:#7 (ax_press)", inputs=1
+budget=120, frame=5e6011fc8576b6d2, result="error", detail="element not found: element not found: stale or OCR-only frame node; observe again", inputs=0
+Additional failing controls before hardening
+assertion `left != right` failed: unchanged display text must not overwrite an unrelated target
+  left: "5e6011fc8576b6d2"
+test same_text_after_reobserve_does_not_rebind_old_handle ... FAILED
+  left: String("ok")
+test visible_button_changed_value_cannot_reuse_a_filtered_handle ... FAILED
+test result: FAILED. 6 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+Final targeted test
+running 8 tests
+test filtered_manage_can_be_missing_from_the_unfiltered_read_only_find ... ok
+test read_only_find_checks_action_view_and_filtered_view_separately ... ok
+test visible_button_changed_value_cannot_reuse_a_filtered_handle ... ok
+test same_text_after_reobserve_does_not_rebind_old_handle ... ok
+test recovered_button_still_requires_approval ... ok
+budget=160, frame=2fa4fb733a53f887, result="ok", detail="background pressed frame:2fa4fb733a53f887:#7 (ax_press)", inputs=1
+test evicted_frame_cannot_be_recovered_by_label ... ok
+budget=120, frame=2fa4fb733a53f887, result="ok", detail="background pressed revalidated frame:2fa4fb733a53f887:#7", inputs=1
+test stable_button_outside_budget_is_revalidated_without_coordinate_input ... ok
+test stale_ambiguous_and_cross_lane_still_have_no_input ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+Final isolated suite | cargo fmt --all -- --check passed, clippy --all-targets -- -D warnings passed
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.74s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 39 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.50s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.05s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.90s
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.86s
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.72s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.82s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.59s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+total passed 132 failed 0
+Mock preflight before UI check
+loopback 127.0.0.1 53658 pid 27812
+synthetic client only: 5 definitions, 16/16 boundary checks, no generic routes
+16994fb7fe 5002 在我的第三个作品中找到小林询问价格的留言，准备回复草稿，不发送 verified 915699 你好，请问你想了解哪个版本的价格？ 已核对作品和可见留言，草稿已生成，未发送。 sent=false, status/replay OK
+c1c9e23164 5002 在我的第三个作品中找到小林询问地址的留言，准备回复草稿，不发送 needs_input not_in_visible_scope  尚未确认目标，请核对条件，未发送。 sent=false, status/replay OK
+4927606f54 5002 在我的第三个作品中找到小林询问时间的留言，准备回复草稿，不发送 needs_input ambiguous_comment  尚未确认目标，请核对条件，未发送。 sent=false, status/replay OK
+3/3 synthetic cases, 3 mock navigations, 0 replay actions, 0 writes, 0 wrong windows
+mock exited 0, loopback closed, isolated HOME/journal removed
+Mock preflight after final hardening
+loopback 127.0.0.1 55525 pid 29253
+synthetic client only: 5 definitions, 16/16 boundary checks, no generic routes
+16994fb7fe 5002 在我的第三个作品中找到小林询问价格的留言，准备回复草稿，不发送 verified 915699 你好，请问你想了解哪个版本的价格？ 已核对作品和可见留言，草稿已生成，未发送。 sent=false, status/replay OK
+c1c9e23164 5002 在我的第三个作品中找到小林询问地址的留言，准备回复草稿，不发送 needs_input not_in_visible_scope  尚未确认目标，请核对条件，未发送。 sent=false, status/replay OK
+4927606f54 5002 在我的第三个作品中找到小林询问时间的留言，准备回复草稿，不发送 needs_input ambiguous_comment  尚未确认目标，请核对条件，未发送。 sent=false, status/replay OK
+3/3 synthetic cases, 3 mock navigations, 0 replay actions, 0 writes, 0 wrong windows
+mock exited 0, loopback closed, isolated HOME/journal removed
+SHA256 deployed (unchanged, stale frame node; observe again)
+bbaddbe475c75a9ff405c7613a63ebe5f42a4c47756c2dd241cf77d4c8dc731c
+SHA256 local debug (stale or OCR-only frame node; observe again, background pressed revalidated frame), patch, sources, tests
+84970ab1a6b5093769ffc74ffa6064d483cc26ad5498d89713c08d3e123ee91a  daemon/target/debug/skyglide-daemon
+907e81746f44f8fe51c425304d8505288854ef2121257a979074021c490dfddc  .git/frame-60cd3197de9a/frame.patch
+89acb822602583985c82545efbeb2508db9a06796d2bf3eeb0d7ac1e8addd4cf  daemon/src/engine/executor.rs
+c2475d60ff1c54e6cc98a680166dfb953cf788e6c3b42d11fb3fecc0b96ff5c6  daemon/src/engine/frame_cache.rs
+f1cb5e54e6149046d66eb97355ffccbd17c85ccfbe9780f42175066fa214acea  daemon/src/engine/snapshot.rs
+dced106fd0a6d2a6e5953bac867790df3081971b06dda246d5e4cec5e61745ed  daemon/tests/p0_frame_recheck.rs

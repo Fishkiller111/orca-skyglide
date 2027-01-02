@@ -85,6 +85,7 @@ pub fn usage_text() -> &'static str {
                                                             Execute deterministic DSL commands in isolated session lane (defaults to background mode)\n\
        apply <app> <json-or-@file> [--session <id>] [--mode background|drive|preview] [--allow-risky] [--no-observe] [--observe-query <q>] [--observe-max-nodes <n>] [--no-diff]\n\
                                                             Execute Layer 0 declarative batch form/action JSON\n\
+       draft|draft-status|draft-observe|draft-continue|draft-cancel <json-or-@file>   Local draft skill on /mcp/tasks (background, no send)\n\
        task <goal> [--session <id>] [--app <app>] [--mode background|drive|preview] [--allow-risky]\n\
                                                             Run natural-language goal via Layer 0/1 planner\n\
        workflow <json-or-@file> [--session <id>] [--mode background|drive|preview] [--allow-risky] [--no-observe] [--observe-query <q>] [--observe-max-nodes <n>] [--no-diff]\n\
@@ -236,6 +237,22 @@ pub fn parse_cli_args(args: &[String], default_url: &str) -> Result<CliInvocatio
         "launch" => parse_launch_cmd(rest)?,
         "act" => parse_act_cmd(rest)?,
         "apply" => parse_apply_cmd(rest)?,
+        "draft" | "draft-status" | "draft-observe" | "draft-continue" | "draft-cancel" => {
+            let [spec] = rest else {
+                return Err(CliError::Usage(
+                    "draft command expects JSON or @file".into(),
+                ));
+            };
+            let text = if let Some(path) = spec.strip_prefix('@') {
+                std::fs::read_to_string(path).map_err(|e| CliError::Runtime(e.to_string()))?
+            } else {
+                spec.clone()
+            };
+            let body: Value = serde_json::from_str(&text)
+                .map_err(|_| CliError::Usage("invalid draft JSON".into()))?;
+            let suffix = cmd.strip_prefix("draft-").unwrap_or("task");
+            json!({"op":"draft","tool":format!("skyglide_{suffix}"),"request":body})
+        }
         "task" => parse_task_cmd(rest)?,
         "workflow" => parse_workflow_cmd(rest)?,
         "agents" => parse_agents_cmd(rest)?,
@@ -1363,6 +1380,58 @@ fn parse_voice_say_cmd(args: &[String]) -> Result<Value, CliError> {
     Ok(Value::Object(map))
 }
 
+// The local CLI retains its own server-issued capability across invocations.
+// The JSON request cannot select another caller or an arbitrary MCP tool.
+async fn draft_session(client: &reqwest::Client, endpoint: &str) -> Result<String, CliError> {
+    use crate::engine::journal::{digest, private_file, root};
+    use std::io::{Read, Write};
+    let err = |e: std::io::Error| CliError::Runtime(e.to_string());
+    let url =
+        reqwest::Url::parse(endpoint).map_err(|_| CliError::Usage("invalid endpoint".into()))?;
+    if url.scheme() != "http"
+        || url.host_str() != Some("127.0.0.1")
+        || url.path() != "/mcp/tasks"
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(CliError::Usage(
+            "draft requires 127.0.0.1 /mcp/tasks".into(),
+        ));
+    }
+    let path = root()
+        .map_err(err)?
+        .join(format!("cli-{}", digest(endpoint)));
+    let mut f = private_file(&path).map_err(err)?;
+    f.lock().map_err(err)?;
+    let mut owner = String::new();
+    f.read_to_string(&mut owner).map_err(err)?;
+    if owner.is_empty() {
+        let init = json!({
+            "jsonrpc":"2.0","id":0,"method":"initialize",
+            "params":{"protocolVersion":crate::mcp::MCP_PROTOCOL_VERSION,"capabilities":{},
+                "clientInfo":{"name":"skyglide-cli","version":env!("CARGO_PKG_VERSION")}}
+        });
+        let response = client
+            .post(endpoint)
+            .json(&init)
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| CliError::Runtime(e.to_string()))?;
+        owner = response
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|h| h.to_str().ok())
+            .filter(|s| uuid::Uuid::parse_str(s).is_ok())
+            .ok_or_else(|| CliError::Runtime("missing task session".into()))?
+            .to_owned();
+        f.write_all(owner.as_bytes()).map_err(err)?;
+        f.sync_all().map_err(err)?;
+    }
+    Ok(owner)
+}
 pub async fn execute_cli(inv: &CliInvocation) -> Result<String, CliError> {
     let Some(ref tool_args) = inv.tool_args else {
         return Ok(usage_text().to_string());
@@ -1400,18 +1469,30 @@ pub async fn execute_cli(inv: &CliInvocation) -> Result<String, CliError> {
         }
     }
 
+    let draft = tool_args["op"] == "draft";
+    let mut endpoint = inv.url.clone();
+    let mut session = None;
+    if draft {
+        if !endpoint.ends_with("/mcp/tasks") {
+            endpoint = format!("{}/tasks", endpoint.trim_end_matches('/'));
+        }
+        session = Some(draft_session(&client, &endpoint).await?);
+    }
     let rpc_body = json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
         "params": {
-            "name": "skyglide",
-            "arguments": tool_args
+            "name": if draft {tool_args["tool"].as_str().unwrap_or_default()} else {"skyglide"},
+            "arguments": if draft {&tool_args["request"]} else {tool_args}
         }
     });
 
-    let resp = client
-        .post(&inv.url)
+    let mut post = client.post(&endpoint);
+    if let Some(session) = session {
+        post = post.header("Mcp-Session-Id", session);
+    }
+    let resp = post
         .header("Accept", "application/json")
         .json(&rpc_body)
         .send()

@@ -1,0 +1,2 @@
+stdio --mock --tasks-only: 5 tools, synthetic goal -> window_ambiguous attempts=0, same-session status OK
+HTTP synthetic fixture: Origin refused 403, 5 tools, draft_only, one navigation, replay/status OK

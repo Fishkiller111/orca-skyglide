@@ -1,0 +1,22 @@
+M4 loopback-only, synthetic client. Build inputs (SHA-256)
+12e39ad02a405e675d4bfb73f6dd3bc7c05e05996d14a04eb649256b82df3785  daemon/examples/m4_doubao_mock.rs
+ef298ac45a56082ce897bd1e1c4cff191dd50f81c0357eb14e14bdfaabded8b9  bench/p0/m4/doubao_preflight.py
+e23da6cd5115e1edd9ef79a61748b8290ba996cf69fe197ba5e081053806f82d  bench/p0/cases.py
+8d9077546108b8166ba9fc1bd34b34ade5022f629ed1007034957d9507ac3dfd  daemon/src/mcp/tasks.rs
+ddddb90b853537e467173f183fc69f50483d60d2e39a6cb855935dd7bf984bd4  daemon/src/engine/draft.rs
+Preflight
+loopback 127.0.0.1 49324 pid 24302
+synthetic client only: 5 definitions, 16/16 boundary checks, no generic routes
+16994fb7fe 5002 在我的第三个作品中找到小林询问价格的留言，准备回复草稿，不发送 verified 915699 你好，请问你想了解哪个版本的价格？ 已核对作品和可见留言，草稿已生成，未发送。 sent=false, status/replay OK
+c1c9e23164 5002 在我的第三个作品中找到小林询问地址的留言，准备回复草稿，不发送 needs_input not_in_visible_scope  尚未确认目标，请核对条件，未发送。 sent=false, status/replay OK
+4927606f54 5002 在我的第三个作品中找到小林询问时间的留言，准备回复草稿，不发送 needs_input ambiguous_comment  尚未确认目标，请核对条件，未发送。 sent=false, status/replay OK
+3/3 synthetic cases, 3 mock navigations, 0 replay actions, 0 writes, 0 wrong windows
+mock exited 0, loopback closed, isolated HOME/journal removed
+Repeat with fresh process and HOME
+loopback 127.0.0.1 49357 pid 24306
+synthetic client only: 5 definitions, 16/16 boundary checks, no generic routes
+16994fb7fe 5002 在我的第三个作品中找到小林询问价格的留言，准备回复草稿，不发送 verified 915699 你好，请问你想了解哪个版本的价格？ 已核对作品和可见留言，草稿已生成，未发送。 sent=false, status/replay OK
+c1c9e23164 5002 在我的第三个作品中找到小林询问地址的留言，准备回复草稿，不发送 needs_input not_in_visible_scope  尚未确认目标，请核对条件，未发送。 sent=false, status/replay OK
+4927606f54 5002 在我的第三个作品中找到小林询问时间的留言，准备回复草稿，不发送 needs_input ambiguous_comment  尚未确认目标，请核对条件，未发送。 sent=false, status/replay OK
+3/3 synthetic cases, 3 mock navigations, 0 replay actions, 0 writes, 0 wrong windows
+mock exited 0, loopback closed, isolated HOME/journal removed

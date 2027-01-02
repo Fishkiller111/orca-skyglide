@@ -589,8 +589,37 @@ fn normalize_workflow_args(obj: &mut Map<String, Value>) -> Result<(), String> {
 }
 
 pub async fn dispatch_tool_call(engine: &SkyGlideEngine, args: Value) -> Result<Value, String> {
+    #[cfg(debug_assertions)]
+    if let Some(scope) = crate::engine::p0_stdio::scope()
+        && let Some(status) = scope.check(engine, &args).await?
+    {
+        return Ok(status);
+    }
     let agent_default_mode = engine.config.read().await.safety.agent_default_mode;
-    dispatch_tool_call_with_default_mode(engine, args, agent_default_mode).await
+    let result = dispatch_tool_call_with_default_mode(engine, args, agent_default_mode).await;
+    #[cfg(debug_assertions)]
+    if let Some(scope) = crate::engine::p0_stdio::scope() {
+        if let Ok(v) = &result
+            && (v["status"] == "yielded_to_human" || v["focusPreserved"] == false)
+        {
+            return Err("P0 focus=takeover".into());
+        }
+        if let Ok(v) = &result
+            && (v["status"].is_null() || v["status"] == "ok")
+        {
+            scope.verify_focus(engine).await?;
+        }
+        return result.map_err(|e| {
+            if e.contains("window not found") || e.contains("window mismatch") {
+                "P0 scope=target_window_mismatch".into()
+            } else if e.contains("accessibility permission") {
+                "P0 scope=ax_denied".into()
+            } else {
+                "P0 scope=execution_failed".into()
+            }
+        });
+    }
+    result
 }
 
 pub async fn dispatch_tool_call_with_default_mode(

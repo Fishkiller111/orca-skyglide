@@ -1,0 +1,11 @@
+denied needs_input permission_denied
+pressure needs_input read_failed
+read_failure unknown read_failed
+restore via selected tab, missing anchor, stale panel: pass
+missing window or skill fields: pass
+compact tools, visible scope, isolation, continuation, stale version: pass
+concurrent requests=4, navigation=1, key conflict blocked
+cancel versus late completion: cancelled, no repeat
+dropped response: verified from status, navigation=1
+crash after intent, old binary, recovery: unknown preserved, replay=0
+disabled endpoint, redaction: pass

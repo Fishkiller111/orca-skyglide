@@ -9,7 +9,7 @@ pub const MAX_CACHED_FRAMES: usize = 64;
 const DIFF_MAX_CHANGE_RATIO: f64 = 0.65;
 const DIFF_MAX_REMOVED_LINES: usize = 10;
 
-type NodeSignature = (String, String, String, bool, bool, bool, bool);
+type NodeSignature = (String, String, String, String, bool, bool, bool, bool);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,7 +62,8 @@ impl CachedFrameNode {
                 .unwrap_or_default()
         };
         (
-            self.short_role.to_ascii_lowercase(),
+            self.path.clone(),
+            self.role.clone(),
             self.label.trim().to_ascii_lowercase(),
             val_norm,
             self.enabled,
@@ -170,14 +171,14 @@ impl ObserveFrame {
 #[derive(Debug, Default)]
 pub struct FrameCache {
     order: VecDeque<String>,
-    frames: HashMap<String, ObserveFrame>,
+    frames: HashMap<String, (ObserveFrame, Option<String>)>,
     latest_by_session_window: HashMap<(String, i32, u32), String>,
 }
 
 impl FrameCache {
     pub fn invalidate_window(&mut self, session: &str, pid: i32, id: u32) {
         self.frames
-            .retain(|_, f| f.session != session || f.pid != pid || f.window_id != id);
+            .retain(|_, (f, _)| f.session != session || f.pid != pid || f.window_id != id);
         self.order.retain(|key| self.frames.contains_key(key));
         self.latest_by_session_window
             .remove(&(session.to_owned(), pid, id));
@@ -196,14 +197,22 @@ impl FrameCache {
     }
 
     pub fn insert(&mut self, frame: ObserveFrame) {
-        let key = frame.frame_id.clone();
+        self.insert_observed(frame, None);
+    }
+
+    pub(super) fn insert_observed(&mut self, frame: ObserveFrame, query: Option<&str>) {
         let session = normalize_session_id(Some(&frame.session));
+        let key = Self::key(&session, &frame.frame_id);
         let win_key = (session, frame.pid, frame.window_id);
         if self.frames.contains_key(&key) {
             self.order.retain(|id| id != &key);
         }
         self.order.push_back(key.clone());
-        self.frames.insert(key.clone(), frame);
+        // Keep a bounded filter only for complete observations, evicted with the frame.
+        self.frames.insert(
+            key.clone(),
+            (frame, query.filter(|q| q.len() <= 512).map(str::to_owned)),
+        );
         self.latest_by_session_window.insert(win_key, key);
 
         while self.frames.len() > MAX_CACHED_FRAMES {
@@ -218,7 +227,17 @@ impl FrameCache {
     }
 
     pub fn get(&self, frame_id: &str) -> Option<&ObserveFrame> {
-        self.frames.get(frame_id)
+        self.get_for_session(DEFAULT_SESSION_ID, frame_id)
+    }
+
+    fn key(session: &str, id: &str) -> String {
+        format!("{}:{session}:{id}", session.len())
+    }
+
+    pub fn get_for_session(&self, session: &str, frame_id: &str) -> Option<&ObserveFrame> {
+        self.frames
+            .get(&Self::key(&normalize_session_id(Some(session)), frame_id))
+            .map(|(frame, _)| frame)
     }
 
     pub fn get_latest_for_window(&self, pid: i32, window_id: u32) -> Option<&ObserveFrame> {
@@ -233,7 +252,20 @@ impl FrameCache {
     ) -> Option<&ObserveFrame> {
         let norm = normalize_session_id(Some(session));
         let id = self.latest_by_session_window.get(&(norm, pid, window_id))?;
-        self.frames.get(id)
+        self.frames.get(id).map(|(frame, _)| frame)
+    }
+
+    pub(super) fn latest_filtered(
+        &self,
+        session: &str,
+        pid: i32,
+        window_id: u32,
+    ) -> Option<(&ObserveFrame, &str)> {
+        let key = self
+            .latest_by_session_window
+            .get(&(session.to_owned(), pid, window_id))?;
+        let (frame, query) = self.frames.get(key)?;
+        Some((frame, query.as_deref()?))
     }
 
     pub fn resolve_baseline(&self, since: &str, pid: i32, window_id: u32) -> Option<&ObserveFrame> {
@@ -254,7 +286,7 @@ impl FrameCache {
         if trimmed.eq_ignore_ascii_case("latest") {
             return self.get_latest_for_session_window(session, pid, window_id);
         }
-        let frame = self.get(trimmed)?;
+        let frame = self.get_for_session(session, trimmed)?;
         if frame.pid == pid && frame.window_id == window_id {
             Some(frame)
         } else {

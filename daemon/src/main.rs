@@ -10,10 +10,49 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing_subscriber::EnvFilter;
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    let args: Vec<String> = std::env::args().collect();
+fn main() -> anyhow::Result<()> {
+    entry(
+        std::env::args().collect(),
+        MacOsPlatformDriver::accessibility_trusted,
+        run,
+    )
+}
 
+// Keep the diagnostic outside Tokio, CLI forwarding and all service setup.
+fn entry(
+    args: Vec<String>,
+    check_ax: impl FnOnce() -> bool,
+    normal: impl FnOnce(Vec<String>) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    const FLAG: &str = "--p0-check-ax";
+    if args
+        .iter()
+        .skip(1)
+        .any(|arg| arg == FLAG || arg.starts_with("--p0-check-ax="))
+    {
+        anyhow::ensure!(
+            args.len() == 2 && args[1] == FLAG,
+            "{FLAG} must be used alone"
+        );
+        anyhow::ensure!(cfg!(debug_assertions), "{FLAG} requires a debug build");
+        println!("{{\"accessibilityTrusted\":{}}}", check_ax());
+        return Ok(());
+    }
+    normal(args)
+}
+
+#[tokio::main]
+async fn run(args: Vec<String>) -> anyhow::Result<()> {
+    if args
+        .iter()
+        .skip(1)
+        .any(|a| a.starts_with("--p0-doubao-stdio"))
+    {
+        #[cfg(debug_assertions)]
+        return skyglide_daemon::engine::p0_stdio::start(&args).await;
+        #[cfg(not(debug_assertions))]
+        anyhow::bail!("P0 stdio requires a debug build");
+    }
     if let Some(cli_args) = skyglide_daemon::cli::cli_args_from_argv(&args) {
         let code = skyglide_daemon::cli::run_cli(&cli_args).await;
         if code != 0 {
@@ -23,6 +62,10 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let stdio_mode = args.iter().any(|a| a == "--stdio");
+    let tasks_only = args.iter().any(|a| a == "--tasks-only");
+    if tasks_only && !skyglide_daemon::mcp::tasks::enabled() {
+        anyhow::bail!("tasks-only requires SKYGLIDE_TASKS=1")
+    }
     let mock_mode = args.iter().any(|a| a == "--mock");
 
     if args.iter().any(|a| a == "--version" || a == "-V") {
@@ -62,6 +105,23 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let engine = Arc::new(SkyGlideEngine::new(driver, shared_cfg));
+    if tasks_only {
+        if stdio_mode {
+            return run_stdio_server(engine).await;
+        }
+        if !addr.ip().is_loopback() {
+            anyhow::bail!("local tasks require loopback")
+        }
+        let listener = tokio::net::TcpListener::bind(addr).await?;
+        let app = axum::Router::new()
+            .route(
+                "/mcp/tasks",
+                axum::routing::post(skyglide_daemon::mcp::tasks::http),
+            )
+            .with_state(engine);
+        axum::serve(listener, app).await?;
+        return Ok(());
+    }
 
     if stdio_mode {
         // Discover Orca/CLI accounts & pre-warm persistent Antigravity CLI session in background
@@ -274,4 +334,80 @@ fn install_signal_handlers(engine: Arc<SkyGlideEngine>) {
         }
         engine.request_shutdown();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::entry;
+
+    fn argv(flags: &[&str]) -> Vec<String> {
+        std::iter::once("skyglide-daemon")
+            .chain(flags.iter().copied())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn ax_true_and_false_exit_before_runtime_or_service_start() {
+        for trusted in [false, true] {
+            let mut calls = 0;
+            entry(
+                argv(&["--p0-check-ax"]),
+                || {
+                    assert!(tokio::runtime::Handle::try_current().is_err());
+                    calls += 1;
+                    trusted
+                },
+                |_| panic!("unexpected normal startup"),
+            )
+            .unwrap();
+            assert_eq!(calls, 1);
+        }
+    }
+
+    #[test]
+    fn mixed_preflight_neither_checks_nor_starts() {
+        for flags in [
+            &["--p0-check-ax", "--stdio"][..],
+            &["--mock", "--p0-check-ax"],
+            &["--port", "0", "--p0-check-ax"],
+            &["cli", "--p0-check-ax"],
+            &["--p0-check-ax=true"],
+        ] {
+            assert!(
+                entry(
+                    argv(flags),
+                    || panic!("unexpected check"),
+                    |_| panic!("unexpected startup")
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn ordinary_args_are_forwarded_unchanged_without_preflight() {
+        for flags in [
+            &[][..],
+            &["cli", "status"],
+            &["--version"],
+            &["--stdio"],
+            &["--tasks-only", "--mock", "--stdio"],
+            &["--port", "12345"],
+        ] {
+            let mut started = false;
+            entry(
+                argv(flags),
+                || panic!("unexpected check"),
+                |args| {
+                    assert_eq!(args, argv(flags));
+                    started = true;
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert!(started);
+        }
+    }
 }

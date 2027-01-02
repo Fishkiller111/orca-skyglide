@@ -32,6 +32,10 @@ pub struct MockWindowState {
 #[derive(Debug, Default)]
 pub struct MockDesktopState {
     pub windows: Vec<MockWindowState>,
+    pub deny_accessibility: bool,
+    pub fail_reads_after_action: bool,
+    pub simulated_memory_pressure: bool,
+    pub navigation_windows: Vec<u32>,
     pub cursor: (f64, f64),
     pub seconds_since_mouse_move: f64,
     pub actions: Vec<RecordedAction>,
@@ -949,7 +953,7 @@ impl MockPlatformDriver {
 impl PlatformDriver for MockPlatformDriver {
     async fn permissions(&self) -> PermissionStatus {
         PermissionStatus {
-            accessibility_trusted: true,
+            accessibility_trusted: !self.state.read().await.deny_accessibility,
             screen_recording_granted: true,
             platform: "mock-macos".to_string(),
         }
@@ -1454,6 +1458,15 @@ impl PlatformDriver for MockPlatformDriver {
         selector: &TargetSelector,
         options: ObserveOptions,
     ) -> Result<RawAxTree, PlatformError> {
+        {
+            let s = self.state.read().await;
+            if s.deny_accessibility {
+                return Err(PlatformError::AccessibilityDenied);
+            }
+            if s.simulated_memory_pressure || (s.fail_reads_after_action && !s.actions.is_empty()) {
+                return Err(PlatformError::ActionFailed("synthetic read failure".into()));
+            }
+        }
         if VirtualSurface::from_selector(selector) == Some(VirtualSurface::Screen) {
             let st = self.state.read().await;
             let screen_bounds = Rect {
@@ -1650,6 +1663,35 @@ impl PlatformDriver for MockPlatformDriver {
         });
         self.notify.notify_waiters();
         Ok(())
+    }
+
+    async fn press_navigation(
+        &self,
+        window: &WindowInfo,
+        node: &AxNode,
+    ) -> Result<(), PlatformError> {
+        self.state
+            .write()
+            .await
+            .navigation_windows
+            .push(window.window_id);
+        if matches!(node.role.as_str(), "AXTab" | "AXRadioButton") {
+            let mut s = self.state.write().await;
+            let w = s
+                .windows
+                .iter_mut()
+                .find(|w| w.window.window_id == window.window_id)
+                .ok_or_else(|| PlatformError::WindowNotFound("mock".into()))?;
+            let area = w
+                .root
+                .children
+                .iter_mut()
+                .find(|n| n.role == "AXWebArea")
+                .ok_or_else(|| PlatformError::ElementNotFound("web area".into()))?;
+            area.bounds = Some(window.bounds);
+            return Ok(());
+        }
+        self.ax_press(window, &node.path).await
     }
 
     async fn ax_press(&self, window: &WindowInfo, node_path: &str) -> Result<(), PlatformError> {

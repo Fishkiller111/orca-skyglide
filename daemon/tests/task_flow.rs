@@ -719,3 +719,48 @@ async fn creator_search_is_not_proof_rows_are_ready() {
     rendered.await.unwrap();
     assert_eq!(result.steps.len(), 1);
 }
+
+/// Exercise a real process boundary without mutating global variables in the
+/// test runner. Both child processes use the in-memory desktop and a local SSE
+/// planner. No actual browser, model or real account is used.
+#[tokio::test]
+async fn uncertain_send_is_blocked_after_restart() {
+    const PHASE: &str = "SKYGLIDE_P0_SEND_TEST";
+    if let Ok(phase) = std::env::var(PHASE) {
+        let (e, d) = fixture(5, 3000).await;
+        change(&d, |w| w.root.children.push(field())).await;
+        let mut req = task("发送评论");
+        req.allow_risky = true;
+        req.session = Some(phase.clone());
+        let result = e.run_task(req).await.unwrap();
+        let dispatched = d
+            .recorded_actions()
+            .await
+            .iter()
+            .filter(|a| a.target == "发送")
+            .count();
+        if phase == "first" {
+            assert_eq!(result.status, "sent-unverified");
+            assert_eq!(dispatched, 1);
+        } else {
+            assert_eq!(result.status, "duplicate-blocked");
+            assert_eq!(dispatched, 0);
+        }
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("skyglide-p0-{}", uuid::Uuid::new_v4()));
+    for phase in ["first", "restart"] {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "uncertain_send_is_blocked_after_restart"])
+            .env(PHASE, phase)
+            .env("SKYGLIDE_TASK_DIR", &dir)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+pub mod tasks;
 pub mod tools;
 
 pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
@@ -166,6 +167,11 @@ pub async fn handle_jsonrpc(
 
 /// Optional `--stdio` MCP transport for CLI / stdio hosts.
 pub async fn run_stdio_server(engine: Arc<SkyGlideEngine>) -> anyhow::Result<()> {
+    let owner = if tasks::enabled() && std::env::args().any(|s| s == "--tasks-only") {
+        Some(crate::engine::journal::Journal::issue()?)
+    } else {
+        None
+    };
     let stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
     let mut lines = BufReader::new(stdin).lines();
@@ -194,7 +200,12 @@ pub async fn run_stdio_server(engine: Arc<SkyGlideEngine>) -> anyhow::Result<()>
                 continue;
             }
         };
-        if let Some(resp) = handle_jsonrpc(&engine, req).await {
+        let result = if let Some(o) = &owner {
+            tasks::rpc(engine.clone(), o, req).await
+        } else {
+            handle_jsonrpc(&engine, req).await
+        };
+        if let Some(resp) = result {
             let s = serde_json::to_string(&resp)?;
             stdout.write_all(s.as_bytes()).await?;
             stdout.write_all(b"\n").await?;

@@ -66,6 +66,20 @@ pub struct SnapshotDiff {
     pub modal_appeared: bool,
 }
 
+// Compact text omits AX paths. Two different controls can have the same
+// displayed number and label. Never let the newer one overwrite the old handle.
+fn frame_id(text: &str, elements: &[IndexedElement]) -> String {
+    let mut hash = blake3::Hasher::new();
+    hash.update(text.as_bytes());
+    for el in elements {
+        hash.update(&(el.path.len() as u64).to_le_bytes());
+        hash.update(el.path.as_bytes());
+        hash.update(&(el.role.len() as u64).to_le_bytes());
+        hash.update(el.role.as_bytes());
+    }
+    hash.finalize().to_hex()[..16].to_string()
+}
+
 impl Snapshot {
     pub fn from_raw(raw: &RawAxTree, query: Option<&str>) -> Self {
         let mut elements = Vec::new();
@@ -159,8 +173,7 @@ impl Snapshot {
         }
 
         let compact_text = lines.join("\n");
-        let hash = blake3::hash(compact_text.as_bytes());
-        let frame = hash.to_hex()[..16].to_string();
+        let frame = frame_id(&compact_text, &filtered_elements);
 
         Self {
             frame,
@@ -222,8 +235,7 @@ impl Snapshot {
             ));
         }
         self.compact_text = lines.join("\n");
-        let hash = blake3::hash(self.compact_text.as_bytes());
-        self.frame = hash.to_hex()[..16].to_string();
+        self.frame = frame_id(&self.compact_text, &self.elements);
     }
 
     pub fn is_ax_sparse(&self) -> bool {

@@ -262,9 +262,6 @@ bool skyglide_launch_background(
             if (out_error) {
                 *out_error = strdup("timed out waiting for NSWorkspace background launch");
             }
-            if (saved_frontmost > 0) {
-                skyglide_restore_frontmost_pid((int32_t)saved_frontmost);
-            }
             return false;
         }
 
@@ -272,37 +269,18 @@ bool skyglide_launch_background(
             if (out_error) {
                 *out_error = bg_copy_utf8_cstr(launchErrMsg);
             }
-            if (saved_frontmost > 0) {
-                skyglide_restore_frontmost_pid((int32_t)saved_frontmost);
-            }
             return false;
         }
 
-        // FocusRestoreGuard: guard across 40ms, 120ms, 240ms, 350ms checkpoints so even apps
-        // that call NSApp.activate during startup/URL-open cannot steal the user's screen.
+        // Never activate a previous app over a human switch. Preserve any observed
+        // excursion even when the original app is frontmost again at completion.
+        BOOL preserved = saved_frontmost > 0;
         const useconds_t delays_us[4] = { 40000, 80000, 120000, 110000 };
         for (int i = 0; i < 4; i++) {
             usleep(delays_us[i]);
-            if (saved_frontmost > 0) {
-                pid_t cur =
-                    [[NSWorkspace sharedWorkspace] frontmostApplication].processIdentifier;
-                if (cur != saved_frontmost) {
-                    skyglide_restore_frontmost_pid((int32_t)saved_frontmost);
-                }
+            if ([[NSWorkspace sharedWorkspace] frontmostApplication].processIdentifier != saved_frontmost) {
+                preserved = NO;
             }
-        }
-
-        BOOL preserved = YES;
-        if (saved_frontmost > 0) {
-            pid_t finalFront =
-                [[NSWorkspace sharedWorkspace] frontmostApplication].processIdentifier;
-            if (finalFront != saved_frontmost) {
-                skyglide_restore_frontmost_pid((int32_t)saved_frontmost);
-                usleep(30000);
-                finalFront =
-                    [[NSWorkspace sharedWorkspace] frontmostApplication].processIdentifier;
-            }
-            preserved = (finalFront == saved_frontmost);
         }
 
         if (launchedPid <= 0) {

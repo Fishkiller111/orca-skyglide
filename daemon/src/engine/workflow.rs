@@ -528,11 +528,7 @@ pub async fn execute_workflow(
         )
         .await;
 
-    let front_before = if default_mode == ExecutionMode::Background {
-        engine.driver.frontmost_pid().await
-    } else {
-        None
-    };
+    let focus = super::focus::FocusWatch::start(&engine.driver, default_mode).await;
 
     let _ = engine.events_tx.send(EngineEvent::RunStarted {
         run_id: run_id.clone(),
@@ -586,7 +582,21 @@ pub async fn execute_workflow(
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| format!("step_{}", idx + 1));
         let step_mode = step.mode.unwrap_or(default_mode);
+        if (default_mode == ExecutionMode::Background && step_mode == ExecutionMode::Drive)
+            || (default_mode == ExecutionMode::Preview && step_mode != ExecutionMode::Preview)
+            || (step.allow_risky == Some(true) && !default_allow_risky)
+        {
+            final_status = "approval_required".into();
+            final_reason = Some("workflow step exceeds parent authorization".into());
+            failed_steps += 1;
+            break;
+        }
         let step_allow_risky = step.allow_risky.unwrap_or(default_allow_risky);
+        if focus.preserved(&*engine.driver).await == Some(false) {
+            final_status = "yielded_to_human".into();
+            final_reason = Some(focus.reason().into());
+            break;
+        }
         let step_app = substitute_vars(&step.app, &vars);
         let step_window = sub_opt(&step.window, &vars);
         let selector = TargetSelector {
@@ -785,6 +795,17 @@ pub async fn execute_workflow(
                             } else {
                                 None
                             };
+                            let selector = TargetSelector {
+                                pid: Some(snap.app.pid),
+                                window_id: Some(snap.window.window_id),
+                                ..selector.clone()
+                            };
+                            if _win_lock.is_some() {
+                                snap = engine.recheck_locked(&selector, &obs_opts, &snap).await?;
+                            }
+                            let receipt = sub_opt(&step.until, &vars);
+                            let old_receipt =
+                                receipt.as_deref().is_some_and(|r| snap.contains_text(r));
                             if step_mode != ExecutionMode::Background {
                                 engine.emit_overlay_window_frame(
                                     &snap.app.name,
@@ -797,6 +818,10 @@ pub async fn execute_workflow(
                             let mut takeover = HumanTakeoverGuard::new();
                             let mut act_steps = Vec::new();
                             for (ci, line) in plan_lines.iter().enumerate() {
+                                if focus.preserved(&*engine.driver).await == Some(false) {
+                                    step_status = "yielded_to_human".into();
+                                    break;
+                                }
                                 if cancel.is_cancelled() {
                                     step_status = "aborted".to_string();
                                     step_detail =
@@ -853,7 +878,16 @@ pub async fn execute_workflow(
                                                 .observe_tree(&selector, obs_opts.clone())
                                                 .await
                                             {
+                                                if rn.app.pid != snap.app.pid
+                                                    || rn.window.window_id != snap.window.window_id
+                                                {
+                                                    step_status = "target-changed".into();
+                                                    break;
+                                                }
                                                 snap = Snapshot::from_raw(&rn, None);
+                                            } else {
+                                                step_status = "observation-failed".into();
+                                                break;
                                             }
                                         }
                                     }
@@ -863,6 +897,14 @@ pub async fn execute_workflow(
                                         break;
                                     }
                                 }
+                            }
+                            if step_mode != ExecutionMode::Preview
+                                && step_status == "ok"
+                                && receipt
+                                    .as_deref()
+                                    .is_some_and(|r| old_receipt || !snap.contains_text(r))
+                            {
+                                step_status = "unverified".into();
                             }
                             if step_status == "ok" && step_mode == ExecutionMode::Preview {
                                 step_status = "preview".to_string();
@@ -896,6 +938,8 @@ pub async fn execute_workflow(
                     let task_params = TaskParams {
                         selector: selector.clone(),
                         goal,
+                        session: Some(norm_session.clone()),
+                        until: sub_opt(&step.until, &vars),
                         mode: Some(step_mode),
                         allow_risky: step_allow_risky,
                         include_menus: step.include_menus.unwrap_or(false),
@@ -930,7 +974,12 @@ pub async fn execute_workflow(
                     timeout_ms: step.timeout_ms,
                     expect: sub_opt(&step.expect, &vars).or_else(|| sub_opt(&step.until, &vars)),
                 };
+                let requires_match = watch_params.expect.is_some();
                 match engine.watch(watch_params).await {
+                    Ok(res) if requires_match && !res.matched_expect => {
+                        step_status = "unverified".into();
+                        step_detail = Some("expected change was not observed".into());
+                    }
                     Ok(res) => {
                         step_output = serde_json::to_value(&res).unwrap_or_else(|_| json!({}));
                         let raw_after = engine
@@ -1048,7 +1097,21 @@ pub async fn execute_workflow(
             output: step_output,
         });
 
-        if !is_ok && params.workflow.stop_on_error {
+        if !is_ok
+            && (params.workflow.stop_on_error
+                || matches!(
+                    step_status.as_str(),
+                    "unknown"
+                        | "observation-failed"
+                        | "target-changed"
+                        | "unverified"
+                        | "yielded_to_human"
+                        | "sent-unverified"
+                        | "approval_required"
+                        | "background_unavailable"
+                        | "aborted"
+                ))
+        {
             final_status = step_status;
             final_reason = step_detail;
             break;
@@ -1083,23 +1146,11 @@ pub async fn execute_workflow(
         after_observation = Some(summary);
     }
 
-    let focus_preserved = if default_mode == ExecutionMode::Background {
-        if let Some(prev_pid) = front_before {
-            let after_pid = engine.driver.frontmost_pid().await;
-            if after_pid != Some(prev_pid) {
-                let _ = engine.driver.restore_frontmost_pid(prev_pid).await;
-                Some(engine.driver.frontmost_pid().await == Some(prev_pid))
-            } else {
-                Some(true)
-            }
-        } else {
-            Some(true)
-        }
-    } else if default_mode == ExecutionMode::Preview {
-        Some(true)
-    } else {
-        None
-    };
+    let focus_preserved = focus.preserved(&*engine.driver).await;
+    if focus_preserved == Some(false) && final_status == "ok" {
+        final_status = "yielded_to_human".into();
+        final_reason = Some(focus.reason().into());
+    }
 
     let bg_unavail = (final_status == "background_unavailable").then_some(true);
     let top_hint = if bg_unavail == Some(true) {

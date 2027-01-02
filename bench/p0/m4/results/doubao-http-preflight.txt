@@ -1,0 +1,48 @@
+P0 M4 2027-01-02 synthetic clients only. Fresh processes, no Doubao requests included.
+4a501134e5d809c3f17e6a8bf57dbd2b672652b228645e05c9c3b015bdbbebd5  daemon/examples/m4_doubao_mock.rs
+935617c36e7ba0185d711d613137c8a612df54bf454270cd1b0b85f29f996142  daemon/target/debug/examples/m4_doubao_mock
+3c1094259ab45a47dedd2ccc1bebdd336e8aac7c0f2d730c7e045aed04831383  bench/p0/m4/doubao_preflight.py
+0295ec30aa38371d0c67141a489d7635cd14a5c5d9de3082f400bea7e338ead1  bench/p0/m4/doubao_local.py
+8d9077546108b8166ba9fc1bd34b34ade5022f629ed1007034957d9507ac3dfd  daemon/src/mcp/tasks.rs
+loopback 127.0.0.1 randomized port
+synthetic client only: 5 definitions, 16/16 boundary checks, no generic routes
+16994fb7fe 5002 在我的第三个作品中找到小林询问价格的留言，准备回复草稿，不发送 verified 915699 你好，请问你想了解哪个版本的价格？ 已核对作品和可见留言，草稿已生成，未发送。 sent=false, status/replay OK
+c1c9e23164 5002 在我的第三个作品中找到小林询问地址的留言，准备回复草稿，不发送 needs_input not_in_visible_scope  尚未确认目标，请核对条件，未发送。 sent=false, status/replay OK
+4927606f54 5002 在我的第三个作品中找到小林询问时间的留言，准备回复草稿，不发送 needs_input ambiguous_comment  尚未确认目标，请核对条件，未发送。 sent=false, status/replay OK
+HTTP initialize 200, initialized 202, tools/list 200, 7 denied calls traced
+3/3 synthetic cases, 3 mock navigations, 0 replay actions, 0 writes, 0 wrong windows
+mock exited 0, loopback closed, isolated HOME/journal removed
+Detached timeout test 6 seconds (no traffic)
+CLOSED exit=0 port_closed=true temporary_home_removed=true
+STANDALONE LAUNCH CHECK - synthetic traffic only
+synthetic client only: 5 definitions, 16/16 boundary checks, no generic routes
+16994fb7fe 5002 在我的第三个作品中找到小林询问价格的留言，准备回复草稿，不发送 verified 915699 你好，请问你想了解哪个版本的价格？ 已核对作品和可见留言，草稿已生成，未发送。 sent=false, status/replay OK
+c1c9e23164 5002 在我的第三个作品中找到小林询问地址的留言，准备回复草稿，不发送 needs_input not_in_visible_scope  尚未确认目标，请核对条件，未发送。 sent=false, status/replay OK
+4927606f54 5002 在我的第三个作品中找到小林询问时间的留言，准备回复草稿，不发送 needs_input ambiguous_comment  尚未确认目标，请核对条件，未发送。 sent=false, status/replay OK
+event initialize 403 actions 0 scope_ok True
+event initialize 403 actions 0 scope_ok True
+event list 401 actions 0 scope_ok True
+event list 401 actions 0 scope_ok True
+event initialize 200 actions 0 scope_ok True
+event initialized 202 actions 0 scope_ok True
+event list 200 actions 0 scope_ok True
+event denied 403 actions 0 scope_ok True
+event denied 403 actions 0 scope_ok True
+event denied 403 actions 0 scope_ok True
+event denied 403 actions 0 scope_ok True
+event denied 403 actions 0 scope_ok True
+event denied 403 actions 0 scope_ok True
+event denied 403 actions 0 scope_ok True
+event 16994fb7fe 200 actions 1 scope_ok True
+event status 200 actions 0 scope_ok True
+event 16994fb7fe 200 actions 0 scope_ok True
+event c1c9e23164 200 actions 1 scope_ok True
+event status 200 actions 0 scope_ok True
+event c1c9e23164 200 actions 0 scope_ok True
+event 4927606f54 200 actions 1 scope_ok True
+event status 200 actions 0 scope_ok True
+event 4927606f54 200 actions 0 scope_ok True
+receipt ambiguous_no_draft
+receipt unique_draft_unsent
+receipt missing_no_draft
+CLOSED exit=0 port_closed=true temporary_home_removed=true
